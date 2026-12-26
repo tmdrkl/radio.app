@@ -202,13 +202,6 @@ class MainActivity : Activity() {
                         return true
                     }
                 }
-                KeyEvent.KEYCODE_1, KeyEvent.KEYCODE_NUMPAD_1 -> {
-                    if (::countrySpinner.isInitialized) {
-                        countrySpinner.requestFocus()
-                        countrySpinner.performClick()
-                        return true
-                    }
-                }
             }
         }
         if (::searchField.isInitialized && searchField.hasFocus() && event.action == KeyEvent.ACTION_DOWN) {

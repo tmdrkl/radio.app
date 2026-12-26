@@ -5,6 +5,7 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
+import android.content.Context
 import android.content.Intent
 import android.media.AudioAttributes
 import android.media.MediaPlayer
@@ -85,10 +86,15 @@ class RadioPlaybackService : Service() {
         mediaPlayer = next
         try {
             next.setWakeMode(this, PowerManager.PARTIAL_WAKE_LOCK)
-            next.setAudioAttributes(AudioAttributes.Builder()
-                .setUsage(AudioAttributes.USAGE_MEDIA)
-                .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
-                .build())
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
+                next.setAudioAttributes(AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_MEDIA)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
+                    .build())
+            } else {
+                @Suppress("DEPRECATION")
+                next.setAudioStreamType(android.media.AudioManager.STREAM_MUSIC)
+            }
             next.setDataSource(this, Uri.parse(url))
             next.setOnPreparedListener { mp ->
                 if (mediaPlayer === mp) {
@@ -187,7 +193,7 @@ class RadioPlaybackService : Service() {
 
     private fun publishState() {
         if (isActive) {
-            val manager = getSystemService(NotificationManager::class.java)
+            val manager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
             manager.notify(NOTIFICATION_ID, buildNotification())
         }
         broadcastState()
@@ -240,7 +246,7 @@ class RadioPlaybackService : Service() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val channel = NotificationChannel(CHANNEL_ID, "Radio playback", NotificationManager.IMPORTANCE_LOW)
             channel.description = "Controls for the radio station playing in the background"
-            getSystemService(NotificationManager::class.java).createNotificationChannel(channel)
+            (getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager).createNotificationChannel(channel)
         }
     }
 

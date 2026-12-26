@@ -1,24 +1,102 @@
 # radio.app
 
-A lightweight Android internet radio player with country browsing, station search, hardware keypad controls, and background playback. Supports Android 4.4 (API 19) and newer.
+A lightweight Android internet radio player designed for devices with a
+D-pad or hardware keypad, including legacy Android phones. Browse stations
+by country, search by name, and listen in the background — no account required.
 
-## Build
+- **Package:** `app.radio.prime`
+- **Version:** 1.0 (versionCode 3, see `app/build.gradle`)
+- **Requires:** Android 4.4 (API 19) or newer · target/compile SDK 35
 
-Open this project in Android Studio or run:
+## Features
 
-```sh
-gradle assembleDebug
-```
-
-The debug APK is written to `app/build/outputs/apk/debug/app-debug.apk`.
+- Browse the 100 most popular stations (by click count, broken streams
+  hidden) for a country, or worldwide via **All countries**. On first launch
+  it defaults to **Indonesia** when available.
+- Search stations by name, scoped to the selected country (unscoped with
+  **All countries**). An empty search reloads the popular list.
+- Playback in a foreground service with notification controls, so audio
+  keeps playing when the app is in the background.
+- Reliable streams: ExoPlayer with HLS support, automatic fallback to a
+  station's alternate URL, and an HTTPS→HTTP retry when a certificate
+  can't be validated (common on old Android versions).
+- Directory failover: station data comes from the
+  [Radio Browser](https://www.radio-browser.info) API. The app discovers
+  mirror servers at runtime and falls back across hosts (HTTPS first,
+  then HTTP) plus built-in defaults, so a single dead server doesn't
+  break browsing.
+- Legacy TLS help: an ISRG Root X1 certificate is bundled so HTTPS works
+  on devices whose built-in trust store predates it.
 
 ## Controls
 
-- Search stations in the selected country, or choose **All countries**.
-- D-pad left focuses search; D-pad right opens the country selector.
-- `0` toggles playback; `*` lowers volume; `#` raises volume.
-- Playback continues in the background with notification controls.
+Touch, D-pad, and on-screen buttons work throughout (focused controls get a
+lime outline). Hardware keypad keys:
+
+| Key | Action |
+| --- | --- |
+| `0` | Play / pause the current station |
+| `*` | Volume down |
+| `#` | Volume up |
+| D-pad Left | Focus the search field |
+| D-pad Right | Open the country selector |
+| Enter / D-pad Center (in search) | Run the search |
+
+Note `0`, `*`, and `#` keep their playback/volume meaning even while the
+search field is focused. On touch screens, tap a station to play it and use
+the play/pause and stop buttons in the bottom bar; the playback
+notification offers the same Play/Pause and Stop actions.
+
+## Build
+
+Requirements: JDK 17, Android SDK Platform 35 and Build-Tools 35.0.0, and a
+system Gradle (8.x; there is no Gradle wrapper in this repo). Or simply open
+the project in Android Studio.
+
+```sh
+gradle assembleDebug    # app/build/outputs/apk/debug/app-debug.apk
+gradle assembleRelease  # app/build/outputs/apk/release/app-release.apk
+adb install -r app/build/outputs/apk/debug/app-debug.apk
+```
+
+Release builds use R8 minification and resource shrinking, but are
+currently signed with the **debug** key (`signingConfig signingConfigs.debug`
+in `app/build.gradle`). Configure your own release keystore before
+publishing or distributing a production build.
+
+## Tech notes
+
+| | |
+| --- | --- |
+| Language / build | Kotlin 1.9.0, Android Gradle Plugin 8.1.0, Java 8 bytecode target |
+| UI | Single `Activity` with framework views/XML layout (no Compose) |
+| Playback | ExoPlayer 2.19.1 — `exoplayer-core` and `exoplayer-hls` only, to keep the APK small |
+| Station data | Radio Browser JSON API via `HttpURLConnection` / `org.json` |
+| Cleartext | Permitted, because many radio streams are HTTP-only |
+
+Permissions: `INTERNET`, `ACCESS_NETWORK_STATE`, `FOREGROUND_SERVICE`
+(media playback), `WAKE_LOCK`, and `POST_NOTIFICATIONS` (requested at
+runtime on Android 13+).
+
+## Project structure
+
+```
+app/src/main/java/com/example/radio.app/
+  MainActivity.kt          # UI, browsing/search, keypad & D-pad handling
+  RadioPlaybackService.kt  # Foreground playback service + notification
+app/src/main/res/
+  layout/activity_main.xml # Single-screen layout
+  raw/isrg_root_x1.pem     # Bundled root CA for legacy devices
+```
 
 ## Releases
 
-The v1.0.0 GitHub release includes an R8-optimized, debug-signed APK for Android 4.4 (API 19) and newer. A production APK should be signed with a private release keystore.
+See [GitHub Releases](https://github.com/tmdrkl/radio.app/releases). The
+v1.0.0 release APK is the R8-optimized, debug-signed build described above,
+for Android 4.4 (API 19) and newer.
+
+## License
+
+Licensed under the [Apache License, Version 2.0](LICENSE). Third-party
+components retain their own licenses (e.g. ExoPlayer, also Apache-2.0);
+station data via the Radio Browser API is public domain.

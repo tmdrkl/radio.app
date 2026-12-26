@@ -7,13 +7,23 @@ import android.app.PendingIntent
 import android.app.Service
 import android.content.Context
 import android.content.Intent
-import android.media.AudioAttributes
-import android.media.MediaPlayer
-import android.net.Uri
 import android.os.Binder
 import android.os.Build
 import android.os.IBinder
-import android.os.PowerManager
+import com.google.android.exoplayer2.upstream.DefaultHttpDataSource
+import java.security.KeyStore
+import java.security.cert.CertificateFactory
+import java.security.cert.CertPathValidatorException
+import javax.net.ssl.SSLContext
+import javax.net.ssl.HttpsURLConnection
+import javax.net.ssl.SSLHandshakeException
+import javax.net.ssl.TrustManagerFactory
+import javax.net.ssl.X509TrustManager
+import com.google.android.exoplayer2.C
+import com.google.android.exoplayer2.ExoPlayer
+import com.google.android.exoplayer2.MediaItem
+import com.google.android.exoplayer2.PlaybackException
+import com.google.android.exoplayer2.Player
 
 class RadioPlaybackService : Service() {
     companion object {
@@ -35,7 +45,7 @@ class RadioPlaybackService : Service() {
     }
 
     private val binder = LocalBinder()
-    private var mediaPlayer: MediaPlayer? = null
+    private var player: ExoPlayer? = null
     private var fallbackUrl: String? = null
     private var currentUrl: String = ""
     private var prepared = false
@@ -52,6 +62,7 @@ class RadioPlaybackService : Service() {
 
     override fun onCreate() {
         super.onCreate()
+        configureTrustAnchors()
         createNotificationChannel()
     }
 
@@ -82,39 +93,47 @@ class RadioPlaybackService : Service() {
         isPlaying = false
         playbackStatus = "Connecting…"
         publishState()
-        val next = MediaPlayer()
-        mediaPlayer = next
         try {
-            next.setWakeMode(this, PowerManager.PARTIAL_WAKE_LOCK)
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
-                next.setAudioAttributes(AudioAttributes.Builder()
-                    .setUsage(AudioAttributes.USAGE_MEDIA)
-                    .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
-                    .build())
-            } else {
-                @Suppress("DEPRECATION")
-                next.setAudioStreamType(android.media.AudioManager.STREAM_MUSIC)
-            }
-            next.setDataSource(this, Uri.parse(url))
-            next.setOnPreparedListener { mp ->
-                if (mediaPlayer === mp) {
-                    prepared = true
-                    try {
-                        mp.start()
-                        isPlaying = true
-                        playbackStatus = "ON AIR"
-                        publishState()
-                    } catch (_: IllegalStateException) {
-                        handleStreamFailure(url, fallback, 0, 0)
+            val httpFactory = createHttpDataSourceFactory()
+            val next = ExoPlayer.Builder(this)
+                .setMediaSourceFactory(com.google.android.exoplayer2.source.DefaultMediaSourceFactory(httpFactory))
+                .build()
+            player = next
+            next.setWakeMode(C.WAKE_MODE_LOCAL)
+            next.addListener(object : Player.Listener {
+                override fun onPlaybackStateChanged(state: Int) {
+                    if (player !== next) return
+                    if (state == Player.STATE_READY) {
+                        prepared = true
+                        if (next.isPlaying) {
+                            isPlaying = true
+                            playbackStatus = "ON AIR"
+                            publishState()
+                        }
+                    }
+                    if (state == Player.STATE_ENDED) stopPlayback()
+                }
+
+                override fun onIsPlayingChanged(playing: Boolean) {
+                    if (player !== next) return
+                    isPlaying = playing
+                    if (playing) playbackStatus = "ON AIR"
+                    else if (prepared && playbackStatus == "ON AIR") playbackStatus = "Paused"
+                    publishState()
+                }
+
+                override fun onPlayerError(error: PlaybackException) {
+                    if (player === next) {
+                        val alternate = fallback?.takeIf { it.isNotBlank() && it != url }
+                            ?: url.takeIf { isCertificateTrustFailure(error) && it.startsWith("https://", ignoreCase = true) }
+                                ?.replaceFirst("https://", "http://", ignoreCase = true)
+                        handleStreamFailure(url, alternate, error.errorCode, 0)
                     }
                 }
-            }
-            next.setOnCompletionListener { stopPlayback() }
-            next.setOnErrorListener { mp, what, extra ->
-                if (mediaPlayer === mp) handleStreamFailure(url, fallback, what, extra)
-                true
-            }
-            next.prepareAsync()
+            })
+            next.setMediaItem(MediaItem.fromUri(url))
+            next.prepare()
+            next.playWhenReady = true
         } catch (_: Exception) {
             handleStreamFailure(url, fallback, 0, 0)
         }
@@ -133,8 +152,55 @@ class RadioPlaybackService : Service() {
         }
     }
 
+    private fun isCertificateTrustFailure(error: Throwable): Boolean {
+        var cause: Throwable? = error
+        while (cause != null) {
+            if (cause is CertPathValidatorException ||
+                (cause is SSLHandshakeException && cause.message.orEmpty().contains("trust anchor", ignoreCase = true)) ||
+                cause.message.orEmpty().contains("Trust anchor for certification path not found", ignoreCase = true)
+            ) return true
+            cause = cause.cause
+        }
+        return false
+    }
+
+    private fun configureTrustAnchors() {
+        try {
+            val systemTrustManagers = TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm()).apply {
+                init(null as KeyStore?)
+            }
+            val systemTrustManager = systemTrustManagers.trustManagers
+                .filterIsInstance<X509TrustManager>()
+                .first()
+            val keyStore = KeyStore.getInstance(KeyStore.getDefaultType()).apply {
+                load(null)
+                systemTrustManager.acceptedIssuers.forEachIndexed { index, certificate ->
+                    setCertificateEntry("system-$index", certificate)
+                }
+                resources.openRawResource(R.raw.isrg_root_x1).use { input ->
+                    val root = CertificateFactory.getInstance("X.509").generateCertificate(input)
+                    setCertificateEntry("isrg-root-x1", root)
+                }
+            }
+            val trustManager = TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm()).apply {
+                init(keyStore)
+            }.trustManagers.filterIsInstance<X509TrustManager>().first()
+            val sslContext = SSLContext.getInstance("TLS").apply {
+                init(null, arrayOf(trustManager), null)
+            }
+            HttpsURLConnection.setDefaultSSLSocketFactory(sslContext.socketFactory)
+        } catch (_: Exception) { }
+    }
+
+    private fun createHttpDataSourceFactory(): DefaultHttpDataSource.Factory {
+        return DefaultHttpDataSource.Factory()
+            .setAllowCrossProtocolRedirects(true)
+            .setUserAgent("RadioWorld/1.0 (Android)")
+            .setDefaultRequestProperties(mapOf("Icy-MetaData" to "1"))
+    }
+
     private fun togglePlayback() {
-        val current = mediaPlayer
+        val current = player
         if (current == null) {
             if (isActive && currentUrl.isNotBlank()) beginStream(currentUrl, null)
             return
@@ -143,15 +209,13 @@ class RadioPlaybackService : Service() {
         try {
             if (isPlaying) {
                 current.pause()
-                isPlaying = false
                 playbackStatus = "Paused"
             } else {
-                current.start()
-                isPlaying = true
-                playbackStatus = "ON AIR"
+                current.play()
+                playbackStatus = "Connecting…"
             }
             publishState()
-        } catch (_: IllegalStateException) {
+        } catch (_: Exception) {
             isPlaying = false
             playbackStatus = "Stream unavailable"
             publishState()
@@ -177,15 +241,10 @@ class RadioPlaybackService : Service() {
     }
 
     private fun releasePlayer() {
-        mediaPlayer?.let { mp ->
-            try {
-                mp.setOnPreparedListener(null)
-                mp.setOnCompletionListener(null)
-                mp.setOnErrorListener(null)
-                mp.release()
-            } catch (_: Exception) { }
+        player?.let { current ->
+            try { current.release() } catch (_: Exception) { }
         }
-        mediaPlayer = null
+        player = null
         prepared = false
     }
 

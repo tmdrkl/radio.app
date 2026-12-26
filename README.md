@@ -21,4 +21,4 @@ The debug APK is written to `app/build/outputs/apk/debug/app-debug.apk`.
 
 ## Releases
 
-The v1.1.0 GitHub release includes an installable debug-signed APK for Android 4.4 (API 19) and newer. A production APK should be signed with a private release keystore.
+The v1.0.0 GitHub release includes an installable debug-signed APK for Android 4.4 (API 19) and newer. A production APK should be signed with a private release keystore.

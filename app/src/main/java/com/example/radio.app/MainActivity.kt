@@ -1,0 +1,648 @@
+package app.radio.prime
+
+import android.app.Activity
+import android.media.AudioManager
+import android.content.BroadcastReceiver
+import android.content.ComponentName
+import android.os.Bundle
+import android.os.Handler
+import android.os.IBinder
+import android.os.Looper
+import android.content.Intent
+import android.content.IntentFilter
+import android.content.ServiceConnection
+import android.os.Build
+import android.view.KeyEvent
+import android.view.View
+import android.view.inputmethod.EditorInfo
+import android.view.inputmethod.InputMethodManager
+import android.content.Context
+import android.graphics.Color
+import android.graphics.Canvas
+import android.graphics.Paint
+import android.graphics.Path
+import android.graphics.ColorFilter
+import android.graphics.PixelFormat
+import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.Drawable
+import android.widget.Button
+import android.widget.EditText
+import android.widget.ImageButton
+import android.widget.LinearLayout
+import android.widget.ArrayAdapter
+import android.widget.Spinner
+import android.widget.AdapterView
+import android.widget.TextView
+import android.widget.Toast
+import org.json.JSONArray
+import java.net.HttpURLConnection
+import java.net.URL
+import java.net.URLEncoder
+import java.util.concurrent.Executors
+
+class MainActivity : Activity() {
+    private val worker = Executors.newSingleThreadExecutor()
+    private val keyHandler = Handler(Looper.getMainLooper())
+    private val t9Finalize = Runnable { pendingT9Digit = null; pendingT9Count = 0; pendingT9Position = -1 }
+    private val t9Letters = mapOf(
+        2 to "abc", 3 to "def", 4 to "ghi", 5 to "jkl", 6 to "mno",
+        7 to "pqrs", 8 to "tuv", 9 to "wxyz", 1 to ".,?!'"
+    )
+    private var pendingT9Digit: Int? = null
+    private var pendingT9Count = 0
+    private var pendingT9Position = -1
+    private var lastT9Press = 0L
+    private var currentStation: Station? = null
+    private var playbackService: RadioPlaybackService? = null
+    private var serviceBound = false
+    private val playbackConnection = object : ServiceConnection {
+        override fun onServiceConnected(name: ComponentName?, binder: IBinder?) {
+            playbackService = (binder as? RadioPlaybackService.LocalBinder)?.service()
+            playbackService?.sendCurrentState()
+        }
+        override fun onServiceDisconnected(name: ComponentName?) { playbackService = null }
+    }
+    private val playbackReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            if (intent?.action == RadioPlaybackService.ACTION_STATE) applyPlaybackState(intent)
+        }
+    }
+    private lateinit var searchField: EditText
+    private lateinit var status: TextView
+    private lateinit var results: LinearLayout
+    private lateinit var nowPlaying: TextView
+    private lateinit var nowDetail: TextView
+    private lateinit var toggleButton: ImageButton
+    private lateinit var countrySpinner: Spinner
+    private var countries: List<Country> = emptyList()
+    private var currentCountry: String? = null
+    private var selectedCountryCode: String? = null
+    private var loadingCountries = true
+    private var apiHosts = listOf(
+        "https://de1.api.radio-browser.info",
+        "https://fi1.api.radio-browser.info",
+        "https://all.api.radio-browser.info"
+    )
+    @Volatile private var lastApiError = "No directory server responded"
+
+    private val ink = Color.rgb(244, 243, 236)
+    private val muted = Color.rgb(156, 159, 150)
+    private val lime = Color.rgb(197, 243, 107)
+    private val panel = Color.rgb(32, 35, 29)
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        window.statusBarColor = Color.rgb(16, 18, 15)
+        window.navigationBarColor = Color.rgb(16, 18, 15)
+        setContentView(R.layout.activity_main)
+        if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(arrayOf(android.Manifest.permission.POST_NOTIFICATIONS), 301)
+        }
+
+        searchField = findViewById(R.id.et_station)
+        status = findViewById(R.id.tv_status)
+        results = findViewById(R.id.station_results)
+        nowPlaying = findViewById(R.id.tv_now_playing)
+        nowDetail = findViewById(R.id.tv_now_detail)
+        toggleButton = findViewById(R.id.btn_toggle)
+        setPlaybackIcon(false)
+        countrySpinner = findViewById(R.id.sp_country)
+        val searchBox: View = findViewById(R.id.search_box)
+        val countryBox: View = findViewById(R.id.country_box)
+        setFocusOutline(searchBox, panel, 10)
+        setFocusOutline(countryBox, panel, 10)
+        searchField.onFocusChangeListener = View.OnFocusChangeListener { _, focused ->
+            setOutline(searchBox, focused, panel, 10)
+        }
+        countrySpinner.onFocusChangeListener = View.OnFocusChangeListener { _, focused ->
+            setOutline(countryBox, focused, panel, 10)
+        }
+        setFocusOutline(findViewById(R.id.btn_play), lime, 8)
+        setFocusOutline(toggleButton, lime, 8)
+        setFocusOutline(findViewById(R.id.btn_stop), Color.rgb(52, 56, 47), 8)
+        countrySpinner.adapter = countryAdapter(listOf("Loading countries…"))
+        countrySpinner.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
+            override fun onNothingSelected(parent: AdapterView<*>?) = Unit
+            override fun onItemSelected(parent: AdapterView<*>?, view: View?, position: Int, id: Long) {
+                if (!loadingCountries && position >= 0) {
+                    if (position == 0) {
+                        if (currentCountry != "All countries") {
+                            currentCountry = "All countries"
+                            selectedCountryCode = null
+                            loadAllStations()
+                        }
+                    } else {
+                        val country = countries.getOrNull(position - 1) ?: return
+                        if (currentCountry != country.name) {
+                            currentCountry = country.name
+                            selectedCountryCode = country.code
+                            loadCountryStations(country)
+                        }
+                    }
+                }
+            }
+        }
+        countrySpinner.setOnTouchListener { _, _ ->
+            if (countries.isEmpty() && !loadingCountries) loadCountries()
+            false
+        }
+
+        findViewById<Button>(R.id.btn_play).setOnClickListener { search() }
+        searchField.setOnEditorActionListener { _, action, event ->
+            if (action == EditorInfo.IME_ACTION_SEARCH || event?.keyCode == KeyEvent.KEYCODE_ENTER) {
+                search()
+                true
+            } else false
+        }
+        toggleButton.setOnClickListener { togglePlayback() }
+        findViewById<Button>(R.id.btn_stop).setOnClickListener { stopPlayback() }
+        loadCountries()
+    }
+
+    override fun onStart() {
+        super.onStart()
+        val filter = IntentFilter(RadioPlaybackService.ACTION_STATE)
+        if (Build.VERSION.SDK_INT >= 33) {
+            registerReceiver(playbackReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
+        } else {
+            @Suppress("DEPRECATION")
+            registerReceiver(playbackReceiver, filter)
+        }
+        serviceBound = bindService(Intent(this, RadioPlaybackService::class.java), playbackConnection, Context.BIND_AUTO_CREATE)
+    }
+
+    override fun onStop() {
+        if (serviceBound) {
+            unbindService(playbackConnection)
+            serviceBound = false
+        }
+        playbackService = null
+        try { unregisterReceiver(playbackReceiver) } catch (_: IllegalArgumentException) { }
+        super.onStop()
+    }
+
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        if (event.action == KeyEvent.ACTION_DOWN) {
+            when (event.keyCode) {
+                KeyEvent.KEYCODE_STAR, KeyEvent.KEYCODE_NUMPAD_MULTIPLY -> { changeVolume(AudioManager.ADJUST_LOWER); return true }
+                KeyEvent.KEYCODE_POUND -> { changeVolume(AudioManager.ADJUST_RAISE); return true }
+                KeyEvent.KEYCODE_0, KeyEvent.KEYCODE_NUMPAD_0 -> { togglePlayback(); return true }
+                KeyEvent.KEYCODE_DPAD_LEFT -> {
+                    if (::searchField.isInitialized) {
+                        searchField.requestFocus()
+                        searchField.setSelection(searchField.text.length)
+                        return true
+                    }
+                }
+                KeyEvent.KEYCODE_DPAD_RIGHT -> {
+                    if (::countrySpinner.isInitialized) {
+                        countrySpinner.requestFocus()
+                        countrySpinner.performClick()
+                        return true
+                    }
+                }
+                KeyEvent.KEYCODE_1, KeyEvent.KEYCODE_NUMPAD_1 -> {
+                    if (::countrySpinner.isInitialized) {
+                        countrySpinner.requestFocus()
+                        countrySpinner.performClick()
+                        return true
+                    }
+                }
+            }
+        }
+        if (::searchField.isInitialized && searchField.hasFocus() && event.action == KeyEvent.ACTION_DOWN) {
+            if (event.keyCode == KeyEvent.KEYCODE_ENTER || event.keyCode == KeyEvent.KEYCODE_DPAD_CENTER) {
+                search()
+                return true
+            }
+            val digit = when (event.keyCode) {
+                KeyEvent.KEYCODE_1, KeyEvent.KEYCODE_NUMPAD_1 -> 1
+                KeyEvent.KEYCODE_2, KeyEvent.KEYCODE_NUMPAD_2 -> 2
+                KeyEvent.KEYCODE_3, KeyEvent.KEYCODE_NUMPAD_3 -> 3
+                KeyEvent.KEYCODE_4, KeyEvent.KEYCODE_NUMPAD_4 -> 4
+                KeyEvent.KEYCODE_5, KeyEvent.KEYCODE_NUMPAD_5 -> 5
+                KeyEvent.KEYCODE_6, KeyEvent.KEYCODE_NUMPAD_6 -> 6
+                KeyEvent.KEYCODE_7, KeyEvent.KEYCODE_NUMPAD_7 -> 7
+                KeyEvent.KEYCODE_8, KeyEvent.KEYCODE_NUMPAD_8 -> 8
+                KeyEvent.KEYCODE_9, KeyEvent.KEYCODE_NUMPAD_9 -> 9
+                else -> null
+            }
+            if (digit != null) {
+                addT9Digit(digit)
+                return true
+            }
+        }
+        return super.dispatchKeyEvent(event)
+    }
+
+    private fun addT9Digit(digit: Int) {
+        val letters = t9Letters[digit] ?: return
+        val now = System.currentTimeMillis()
+        val editable = searchField.text
+        val canCycle = pendingT9Digit == digit && now - lastT9Press < 1100 &&
+            pendingT9Position >= 0 && pendingT9Position < editable.length &&
+            searchField.selectionStart == pendingT9Position + 1
+        if (canCycle) {
+            pendingT9Count = (pendingT9Count + 1) % letters.length
+            editable.replace(pendingT9Position, pendingT9Position + 1, letters[pendingT9Count].toString())
+            searchField.setSelection(pendingT9Position + 1)
+        } else {
+            val start = searchField.selectionStart.coerceAtLeast(0)
+            val end = searchField.selectionEnd.coerceAtLeast(start)
+            editable.replace(start, end, letters[0].toString())
+            pendingT9Position = start
+            pendingT9Count = 0
+            searchField.setSelection(start + 1)
+        }
+        pendingT9Digit = digit
+        lastT9Press = now
+        keyHandler.removeCallbacks(t9Finalize)
+        keyHandler.postDelayed(t9Finalize, 1100)
+    }
+
+    private fun changeVolume(direction: Int) {
+        val audio = getSystemService(Context.AUDIO_SERVICE) as AudioManager
+        audio.adjustStreamVolume(AudioManager.STREAM_MUSIC, direction, AudioManager.FLAG_SHOW_UI)
+    }
+
+    private fun countryAdapter(items: List<String>) = ArrayAdapter(
+        this,
+        android.R.layout.simple_spinner_item,
+        items
+    ).also { it.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item) }
+
+    private fun loadCountries() {
+        loadingCountries = true
+        countrySpinner.adapter = countryAdapter(listOf("Loading countries…"))
+        worker.execute {
+            discoverApiHosts()
+            val json = fetchPath("/json/countries?order=stationcount&reverse=true")
+            val found = json?.let { parseCountries(it) }
+            runOnUiThread {
+                if (isFinishing || isDestroyed) return@runOnUiThread
+                if (found == null) {
+                    loadingCountries = false
+                    countrySpinner.adapter = countryAdapter(listOf("Directory error · tap to retry"))
+                    status.text = "DIRECTORY ERROR · ${lastApiError.take(34)}"
+                    return@runOnUiThread
+                }
+                countries = found
+                loadingCountries = true
+                countrySpinner.adapter = countryAdapter(listOf("All countries") + found.map { "${it.name} · ${it.stationCount} stations" })
+                val indonesiaIndex = found.indexOfFirst { it.name.equals("Indonesia", ignoreCase = true) }
+                val defaultCountry = found.getOrNull(indonesiaIndex)
+                currentCountry = defaultCountry?.name ?: "All countries"
+                selectedCountryCode = defaultCountry?.code
+                countrySpinner.setSelection(if (indonesiaIndex >= 0) indonesiaIndex + 1 else 0, false)
+                loadingCountries = false
+                if (defaultCountry != null) loadCountryStations(defaultCountry) else loadAllStations()
+            }
+        }
+    }
+
+    private fun loadCountryStations(country: Country) {
+        results.removeAllViews()
+        status.text = "LOADING ${country.name.uppercase()} STATIONS…"
+        worker.execute {
+            val json = fetchPath("/json/stations/bycountrycodeexact/${country.code}?limit=100&order=clickcount&reverse=true&hidebroken=true")
+            val stations = json?.let { parseStations(it) }
+            runOnUiThread {
+                if (isFinishing || isDestroyed || currentCountry != country.name) return@runOnUiThread
+                if (stations == null) {
+                    status.text = "DIRECTORY ERROR · ${lastApiError.take(34)}"
+                } else if (stations.isEmpty()) {
+                    status.text = "NO STATIONS FOUND IN ${country.name.uppercase()}"
+                } else {
+                    status.text = "${stations.size} POPULAR STATIONS · ${country.name.uppercase()}"
+                    stations.forEachIndexed { index, station -> addStationRow(station, index) }
+                }
+            }
+        }
+    }
+
+    private fun loadAllStations() {
+        results.removeAllViews()
+        status.text = "LOADING POPULAR STATIONS · ALL COUNTRIES…"
+        worker.execute {
+            val json = fetchPath("/json/stations/search?limit=100&order=clickcount&reverse=true&hidebroken=true")
+            val stations = json?.let { parseStations(it) }
+            runOnUiThread {
+                if (isFinishing || isDestroyed || currentCountry != "All countries") return@runOnUiThread
+                if (stations == null) {
+                    status.text = "DIRECTORY ERROR · ${lastApiError.take(34)}"
+                } else if (stations.isEmpty()) {
+                    status.text = "NO STATIONS FOUND"
+                } else {
+                    status.text = "${stations.size} POPULAR STATIONS · ALL COUNTRIES"
+                    stations.forEachIndexed { index, station -> addStationRow(station, index) }
+                }
+            }
+        }
+    }
+
+    private fun discoverApiHosts() {
+        val connection = try {
+            (URL("https://all.api.radio-browser.info/json/servers").openConnection() as HttpURLConnection).apply {
+                connectTimeout = 7000
+                readTimeout = 7000
+                setRequestProperty("User-Agent", "RadioWorld/1.0")
+            }
+        } catch (_: Exception) { return }
+        try {
+            if (connection.responseCode in 200..299) {
+                val array = JSONArray(connection.inputStream.bufferedReader().use { it.readText() })
+                val discovered = (0 until array.length()).mapNotNull { index ->
+                    array.optJSONObject(index)?.optString("name")
+                        ?.takeIf { it.isNotBlank() }
+                        ?.let { "https://$it" }
+                }.distinct().shuffled()
+                if (discovered.isNotEmpty()) apiHosts = discovered
+            }
+        } catch (error: Exception) {
+            // Keep the known server fallbacks when the pool endpoint is unavailable.
+            lastApiError = "server list ${error.javaClass.simpleName}"
+        } finally {
+            connection.disconnect()
+        }
+    }
+
+    private fun fetchPath(path: String): String? {
+        var lastError = "No directory server responded"
+        val hosts = apiHosts.take(4)
+        val addresses = hosts.map { it + path } + hosts.map {
+            it.replaceFirst("https://", "http://") + path
+        }
+        for (address in addresses) {
+            val connection = try {
+                (URL(address).openConnection() as HttpURLConnection).apply {
+                    connectTimeout = 8000
+                    readTimeout = 10000
+                    setRequestProperty("User-Agent", "RadioWorld/1.0")
+                }
+            } catch (error: Exception) {
+                lastError = error.javaClass.simpleName
+                continue
+            }
+            try {
+                val code = connection.responseCode
+                if (code in 200..299) {
+                    return connection.inputStream.bufferedReader().use { it.readText() }
+                } else {
+                    lastError = "HTTP $code"
+                }
+            } catch (error: Exception) {
+                // Try the next available directory server.
+                lastError = error.javaClass.simpleName
+            } finally {
+                connection.disconnect()
+            }
+        }
+        lastApiError = lastError
+        return null
+    }
+
+    private fun parseCountries(json: String): List<Country>? = try {
+        val array = JSONArray(json)
+        val found = mutableListOf<Country>()
+        for (i in 0 until array.length()) {
+            val item = array.optJSONObject(i) ?: continue
+            val name = item.optString("name").trim()
+            val count = item.optInt("stationcount")
+            val code = item.optString("iso_3166_1")
+                .ifBlank { item.optString("countrycode") }
+                .ifBlank { item.optString("code") }
+                .uppercase()
+            if (name.isNotEmpty() && code.isNotEmpty() && count > 0) found.add(Country(name, code, count))
+        }
+        found.sortedByDescending { it.stationCount }
+    } catch (_: Exception) { null }
+
+    private fun search() {
+        val query = searchField.text.toString().trim()
+        if (query.isEmpty()) {
+            searchField.error = null
+            (getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager)
+                .hideSoftInputFromWindow(searchField.windowToken, 0)
+            val selectedCountry = countries.firstOrNull { it.code == selectedCountryCode }
+            if (selectedCountry != null) {
+                currentCountry = selectedCountry.name
+                loadCountryStations(selectedCountry)
+            } else {
+                currentCountry = "All countries"
+                selectedCountryCode = null
+                loadAllStations()
+            }
+            return
+        }
+        (getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager)
+            .hideSoftInputFromWindow(searchField.windowToken, 0)
+        results.removeAllViews()
+        val countryCode = selectedCountryCode
+        val countryAtSearch = currentCountry
+        val countryFilter = countryCode?.let { "&countrycode=$it" }.orEmpty()
+        val scope = countryAtSearch?.let { " · ${it.uppercase()}" }.orEmpty()
+        status.text = "SEARCHING STATIONS$scope…"
+        val encoded = URLEncoder.encode(query, "UTF-8")
+        worker.execute {
+            val response = fetchPath("/json/stations/search?name=$encoded$countryFilter&limit=20&hidebroken=true")
+            val stations = response?.let { parseStations(it) }
+            runOnUiThread {
+                if (isFinishing || isDestroyed || currentCountry != countryAtSearch) return@runOnUiThread
+                if (stations == null) {
+                    status.text = "DIRECTORY ERROR · ${lastApiError.take(34)}"
+                    Toast.makeText(this, "Radio directory: $lastApiError", Toast.LENGTH_LONG).show()
+                } else if (stations.isEmpty()) {
+                    status.text = "NO STATIONS FOUND"
+                } else {
+                    status.text = "${stations.size} STATIONS FOUND · TAP TO LISTEN"
+                    stations.forEachIndexed { index, station -> addStationRow(station, index) }
+                }
+            }
+        }
+    }
+
+    private fun parseStations(json: String): List<Station>? = try {
+        val array = JSONArray(json)
+        val stations = mutableListOf<Station>()
+        for (i in 0 until array.length()) {
+            val item = array.optJSONObject(i) ?: continue
+            val name = item.optString("name").trim()
+            val resolved = item.optString("url_resolved")
+            val original = item.optString("url")
+            val stream = resolved.takeIf { it.startsWith("http") } ?: original
+            if (name.isNotEmpty() && stream.startsWith("http")) {
+                val location = listOf(item.optString("country"), item.optString("state"))
+                    .filter { it.isNotBlank() }.distinct().joinToString(" · ")
+                val fallback = original.takeIf { it.startsWith("http") && it != stream }
+                stations.add(Station(name, stream, fallback, location, item.optString("tags")))
+            }
+        }
+        stations
+    } catch (_: Exception) { null }
+
+    private fun addStationRow(station: Station, index: Int) {
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = android.view.Gravity.CENTER_VERTICAL
+            setPadding(dp(15), dp(13), dp(14), dp(13))
+            background = rounded(panel, 14)
+            isClickable = true
+            isFocusable = true
+        }
+        setFocusOutline(row, panel, 14)
+        if (index == 0) {
+            row.id = View.generateViewId()
+            row.nextFocusUpId = R.id.sp_country
+            countrySpinner.nextFocusDownId = row.id
+        }
+        val number = TextView(this).apply {
+            text = String.format("%02d", index + 1)
+            setTextColor(lime)
+            textSize = 12f
+            typeface = Typeface.DEFAULT_BOLD
+        }
+        val copy = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        val title = TextView(this).apply {
+            text = station.name
+            setTextColor(ink)
+            textSize = 15f
+            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+            maxLines = 1
+            ellipsize = android.text.TextUtils.TruncateAt.END
+        }
+        val subtitle = TextView(this).apply {
+            val detail = station.location.ifBlank { station.tags.split(',').firstOrNull().orEmpty() }
+            text = detail.ifBlank { "Live radio" }
+            setTextColor(muted)
+            textSize = 12f
+            maxLines = 1
+        }
+        copy.addView(title)
+        copy.addView(subtitle, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(3) })
+        row.addView(number, LinearLayout.LayoutParams(dp(36), -2))
+        row.addView(copy, LinearLayout.LayoutParams(0, -2, 1f))
+        row.addView(TextView(this).apply { text = "›"; textSize = 26f; setTextColor(muted) })
+        results.addView(row, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(8) })
+        row.setOnClickListener { playStation(station) }
+    }
+
+    private fun playStation(station: Station) {
+        currentStation = station
+        nowPlaying.text = station.name
+        nowDetail.text = station.location.ifBlank { "Connecting to live stream…" }
+        status.text = "CONNECTING TO STATION…"
+        setPlaybackIcon(true)
+        val intent = Intent(this, RadioPlaybackService::class.java)
+            .setAction(RadioPlaybackService.ACTION_PLAY)
+            .putExtra(RadioPlaybackService.EXTRA_NAME, station.name)
+            .putExtra(RadioPlaybackService.EXTRA_URL, station.streamUrl)
+            .putExtra(RadioPlaybackService.EXTRA_LOCATION, station.location)
+        station.fallbackUrl?.let { intent.putExtra(RadioPlaybackService.EXTRA_FALLBACK, it) }
+        startPlaybackService(intent)
+    }
+
+    private fun togglePlayback() {
+        if (currentStation == null && playbackService?.isActive != true) return
+        startService(Intent(this, RadioPlaybackService::class.java).setAction(RadioPlaybackService.ACTION_TOGGLE))
+    }
+
+    private fun stopPlayback() {
+        startService(Intent(this, RadioPlaybackService::class.java).setAction(RadioPlaybackService.ACTION_STOP))
+        currentStation = null
+        setPlaybackIcon(false)
+        nowPlaying.text = "Choose a station"
+        nowDetail.text = "Live radio"
+        status.text = "READY TO TUNE IN"
+    }
+
+    private fun startPlaybackService(intent: Intent) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) startForegroundService(intent) else startService(intent)
+    }
+
+    private fun applyPlaybackState(intent: Intent) {
+        val active = intent.getBooleanExtra("is_active", false)
+        val playing = intent.getBooleanExtra("is_playing", false)
+        val name = intent.getStringExtra(RadioPlaybackService.EXTRA_NAME) ?: "Choose a station"
+        val location = intent.getStringExtra(RadioPlaybackService.EXTRA_LOCATION) ?: "Live radio"
+        val playbackStatus = intent.getStringExtra("playback_status") ?: "READY"
+        if (active) {
+            nowPlaying.text = name
+            nowDetail.text = location
+            status.text = if (playbackStatus == "ON AIR") "ON AIR · ${name.uppercase()}" else "${playbackStatus.uppercase()} · ${name.uppercase()}"
+            setPlaybackIcon(playing)
+        } else {
+            currentStation = null
+            nowPlaying.text = "Choose a station"
+            nowDetail.text = "Live radio"
+            status.text = "READY TO TUNE IN"
+            setPlaybackIcon(false)
+        }
+    }
+
+    private fun setPlaybackIcon(playing: Boolean) {
+        toggleButton.setImageDrawable(PlaybackIcon(playing, Color.rgb(23, 26, 18)))
+        toggleButton.contentDescription = if (playing) "Pause station" else "Play station"
+    }
+
+    private class PlaybackIcon(private val playing: Boolean, color: Int) : Drawable() {
+        private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply { this.color = color; style = Paint.Style.FILL }
+
+        override fun draw(canvas: Canvas) {
+            val b = bounds
+            if (b.width() <= 0 || b.height() <= 0) return
+            canvas.save()
+            canvas.translate(b.left.toFloat(), b.top.toFloat())
+            canvas.scale(b.width() / 24f, b.height() / 24f)
+            if (playing) {
+                canvas.drawRect(6f, 4f, 10f, 20f, paint)
+                canvas.drawRect(14f, 4f, 18f, 20f, paint)
+            } else {
+                val triangle = Path().apply {
+                    moveTo(7f, 4f)
+                    lineTo(19f, 12f)
+                    lineTo(7f, 20f)
+                    close()
+                }
+                canvas.drawPath(triangle, paint)
+            }
+            canvas.restore()
+        }
+
+        override fun setAlpha(alpha: Int) { paint.alpha = alpha; invalidateSelf() }
+        override fun setColorFilter(colorFilter: ColorFilter?) { paint.colorFilter = colorFilter; invalidateSelf() }
+        @Deprecated("Deprecated in Android graphics API")
+        override fun getOpacity(): Int = PixelFormat.TRANSLUCENT
+        override fun getIntrinsicWidth(): Int = 24
+        override fun getIntrinsicHeight(): Int = 24
+    }
+
+    private fun rounded(color: Int, radius: Int) = GradientDrawable().apply {
+        setColor(color)
+        cornerRadius = dp(radius).toFloat()
+    }
+
+    private fun setFocusOutline(view: View, baseColor: Int, radius: Int) {
+        view.background = rounded(baseColor, radius)
+        view.onFocusChangeListener = View.OnFocusChangeListener { focusedView, focused ->
+            setOutline(focusedView, focused, baseColor, radius)
+        }
+    }
+
+    private fun setOutline(view: View, focused: Boolean, baseColor: Int, radius: Int) {
+        view.background = rounded(baseColor, radius).apply {
+            if (focused) setStroke(dp(2), if (baseColor == lime) Color.rgb(16, 18, 15) else lime)
+        }
+    }
+
+    private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
+
+    override fun onDestroy() {
+        keyHandler.removeCallbacks(t9Finalize)
+        worker.shutdownNow()
+        super.onDestroy()
+    }
+
+    private data class Station(val name: String, val streamUrl: String, val fallbackUrl: String?, val location: String, val tags: String)
+    private data class Country(val name: String, val code: String, val stationCount: Int)
+}

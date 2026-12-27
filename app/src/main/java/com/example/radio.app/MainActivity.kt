@@ -17,6 +17,7 @@ import android.view.View
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputMethodManager
 import android.content.Context
+import android.content.res.Configuration
 import android.graphics.Color
 import android.graphics.Canvas
 import android.graphics.Paint
@@ -36,13 +37,25 @@ import android.widget.AdapterView
 import android.widget.TextView
 import android.widget.Toast
 import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
 import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
 
 class MainActivity : Activity() {
+    companion object {
+        private const val PLAYLIST_TTL_MS = 21600000L // 6 hours
+        private const val COUNTRIES_TTL_MS = 86400000L // 24 hours
+        private const val IP_LOCATION_TTL_MS = 86400000L // 24 hours
+        private const val KEY_COUNTRIES = "countries"
+        private const val PREFS_CACHE = "radio_cache"
+    }
+
     private val worker = Executors.newSingleThreadExecutor()
+    private val stationMemoryCache = ConcurrentHashMap<String, List<Station>>()
     private val keyHandler = Handler(Looper.getMainLooper())
     private val t9Finalize = Runnable { pendingT9Digit = null; pendingT9Count = 0; pendingT9Position = -1 }
     private val t9Letters = mapOf(
@@ -98,6 +111,18 @@ class MainActivity : Activity() {
             window.navigationBarColor = Color.rgb(16, 18, 15)
         }
         setContentView(R.layout.activity_main)
+        // The window draws behind the navigation bar on small-screen devices, which
+        // hid the bottom bar (incl. Stop). Reserve the nav bar's height at the bottom.
+        val rootLayout: View = findViewById(R.id.root_layout)
+        val navBarHeight = navigationBarHeightPx()
+        if (navBarHeight > 0) {
+            rootLayout.setPadding(
+                rootLayout.paddingLeft,
+                rootLayout.paddingTop,
+                rootLayout.paddingRight,
+                rootLayout.paddingBottom + navBarHeight
+            )
+        }
         if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
             requestPermissions(arrayOf(android.Manifest.permission.POST_NOTIFICATIONS), 301)
         }
@@ -123,6 +148,7 @@ class MainActivity : Activity() {
         setFocusOutline(findViewById(R.id.btn_play), lime, 8)
         setFocusOutline(toggleButton, lime, 8)
         setFocusOutline(findViewById(R.id.btn_stop), Color.rgb(52, 56, 47), 8)
+        findViewById<ImageButton>(R.id.btn_stop).setImageDrawable(StopIcon(ink))
         countrySpinner.adapter = countryAdapter(listOf("Loading countries…"))
         countrySpinner.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
             override fun onNothingSelected(parent: AdapterView<*>?) = Unit
@@ -158,7 +184,7 @@ class MainActivity : Activity() {
             } else false
         }
         toggleButton.setOnClickListener { togglePlayback() }
-        findViewById<Button>(R.id.btn_stop).setOnClickListener { stopPlayback() }
+        findViewById<ImageButton>(R.id.btn_stop).setOnClickListener { stopPlayback() }
         loadCountries()
     }
 
@@ -270,10 +296,30 @@ class MainActivity : Activity() {
     private fun loadCountries() {
         loadingCountries = true
         countrySpinner.adapter = countryAdapter(listOf("Loading countries…"))
+        status.text = "LOADING COUNTRIES…"
         worker.execute {
-            discoverApiHosts()
-            val json = fetchPath("/json/countries?order=stationcount&reverse=true")
-            val found = json?.let { parseCountries(it) }
+            val cachedEntry = readCacheEntry(KEY_COUNTRIES)
+            var found: List<Country>? = if (cachedEntry != null && isFresh(cachedEntry, COUNTRIES_TTL_MS)) {
+                parseCountries(cachedEntry.second)?.takeIf { it.isNotEmpty() }
+            } else null
+            if (found == null) {
+                discoverApiHosts()
+                val json = fetchPath("/json/countries?order=stationcount&reverse=true")
+                val fetched = json?.let { parseCountries(it) }
+                found = when {
+                    !fetched.isNullOrEmpty() -> {
+                        if (json != null) writeCache(KEY_COUNTRIES, json)
+                        fetched
+                    }
+                    fetched != null -> fetched
+                    else -> cachedEntry?.let { parseCountries(it.second) } // stale cache on network failure
+                }
+            }
+            var detectedLocation = readCachedIpLocation()
+            if (found != null && detectedLocation == null) {
+                detectedLocation = detectIpLocation()
+                detectedLocation?.let { saveIpLocation(it) }
+            }
             runOnUiThread {
                 if (isFinishing || isDestroyed) return@runOnUiThread
                 if (found == null) {
@@ -285,52 +331,200 @@ class MainActivity : Activity() {
                 countries = found
                 loadingCountries = true
                 countrySpinner.adapter = countryAdapter(listOf("All countries") + found.map { "${it.name} · ${it.stationCount} stations" })
+                val detectedIndex = detectedLocation?.let { location ->
+                    found.indexOfFirst { it.code.equals(location.code, ignoreCase = true) }
+                        .takeIf { it >= 0 }
+                        ?: found.indexOfFirst { location.name.isNotBlank() && it.name.equals(location.name, ignoreCase = true) }
+                } ?: -1
                 val indonesiaIndex = found.indexOfFirst { it.name.equals("Indonesia", ignoreCase = true) }
-                val defaultCountry = found.getOrNull(indonesiaIndex)
+                val defaultIndex = if (detectedIndex >= 0) detectedIndex else indonesiaIndex
+                val defaultCountry = found.getOrNull(defaultIndex)
                 currentCountry = defaultCountry?.name ?: "All countries"
                 selectedCountryCode = defaultCountry?.code
-                countrySpinner.setSelection(if (indonesiaIndex >= 0) indonesiaIndex + 1 else 0, false)
+                countrySpinner.setSelection(if (defaultIndex >= 0) defaultIndex + 1 else 0, false)
                 loadingCountries = false
                 if (defaultCountry != null) loadCountryStations(defaultCountry) else loadAllStations()
             }
         }
     }
 
-    private fun loadCountryStations(country: Country) {
-        results.removeAllViews()
-        status.text = "LOADING ${country.name.uppercase()} STATIONS…"
-        worker.execute {
-            val json = fetchPath("/json/stations/bycountrycodeexact/${country.code}?limit=100&order=clickcount&reverse=true&hidebroken=true")
-            val stations = json?.let { parseStations(it) }
-            runOnUiThread {
-                if (isFinishing || isDestroyed || currentCountry != country.name) return@runOnUiThread
-                if (stations == null) {
-                    status.text = "DIRECTORY ERROR · ${lastApiError.take(34)}"
-                } else if (stations.isEmpty()) {
-                    status.text = "NO STATIONS FOUND IN ${country.name.uppercase()}"
-                } else {
-                    status.text = "${stations.size} POPULAR STATIONS · ${country.name.uppercase()}"
-                    stations.forEachIndexed { index, station -> addStationRow(station, index) }
-                }
+    private fun detectIpLocation(): IpLocation? {
+        val endpoints = listOf(
+            "https://ipapi.co/json/",
+            "https://ipwho.is/",
+            "http://ip-api.com/json/"
+        )
+        for (endpoint in endpoints) {
+            val body = fetchTextOrNull(endpoint) ?: continue
+            parseIpLocation(body)?.let { return it }
+        }
+        return null
+    }
+
+    private fun parseIpLocation(body: String): IpLocation? {
+        val trimmed = body.trim()
+        if (trimmed.isEmpty()) return null
+        if (!trimmed.startsWith("{")) {
+            val code = trimmed.uppercase()
+            return if (code.length == 2 && code.all { it in 'A'..'Z' }) IpLocation(code, "") else null
+        }
+        return try {
+            val json = JSONObject(trimmed)
+            if (json.optBoolean("error", false)) return null
+            if (json.has("success") && !json.optBoolean("success")) return null
+            if (json.optString("status").equals("fail", ignoreCase = true)) return null
+            val code = listOf("country_code", "countryCode")
+                .firstNotNullOfOrNull { field -> json.optString(field).trim().takeIf { it.isNotEmpty() } }
+                ?.uppercase() ?: return null
+            if (code.length != 2 || !code.all { it in 'A'..'Z' }) return null
+            val name = listOf("country_name", "country")
+                .firstNotNullOfOrNull { field -> json.optString(field).trim().takeIf { it.isNotEmpty() } }
+                .orEmpty()
+            IpLocation(code, name)
+        } catch (_: Exception) { null }
+    }
+
+    private fun fetchTextOrNull(urlString: String): String? {
+        val connection = try {
+            (URL(urlString).openConnection() as HttpURLConnection).apply {
+                connectTimeout = 3000
+                readTimeout = 3000
+                setRequestProperty("User-Agent", "RadioWorld/1.0")
+                setRequestProperty("Accept", "application/json, text/plain")
             }
+        } catch (_: Exception) { return null }
+        return try {
+            if (connection.responseCode in 200..299) {
+                connection.inputStream.bufferedReader().use { it.readText() }
+            } else null
+        } catch (_: Exception) {
+            null
+        } finally {
+            connection.disconnect()
         }
     }
 
-    private fun loadAllStations() {
+    private fun cacheFile(key: String): File {
+        val safe = key.map { char ->
+            if (char in 'A'..'Z' || char in 'a'..'z' || char in '0'..'9' || char == '_' || char == '-') char else '_'
+        }.joinToString("").take(48)
+        return File(cacheDir, "rc_${safe}_${key.hashCode()}.cache")
+    }
+
+    private fun readCacheEntry(key: String): Pair<Long, String>? = try {
+        val file = cacheFile(key)
+        if (!file.isFile) null else {
+            val text = file.readText()
+            val separator = text.indexOf('\n')
+            if (separator <= 0) null else {
+                val savedAt = text.substring(0, separator).toLongOrNull()
+                if (savedAt == null) null else savedAt to text.substring(separator + 1)
+            }
+        }
+    } catch (_: Exception) { null }
+
+    private fun writeCache(key: String, body: String) {
+        try {
+            cacheFile(key).writeText("${System.currentTimeMillis()}\n$body")
+        } catch (_: Exception) { }
+    }
+
+    private fun isFresh(entry: Pair<Long, String>, ttlMs: Long): Boolean =
+        System.currentTimeMillis() - entry.first in 0..ttlMs
+
+    private fun readCachedIpLocation(): IpLocation? {
+        val prefs = getSharedPreferences(PREFS_CACHE, Context.MODE_PRIVATE)
+        val code = prefs.getString("ip_country_code", null)?.trim().orEmpty()
+        val savedAt = prefs.getLong("ip_country_at", 0L)
+        if (code.length != 2 || savedAt <= 0L || System.currentTimeMillis() - savedAt !in 0..IP_LOCATION_TTL_MS) return null
+        return IpLocation(code.uppercase(), prefs.getString("ip_country_name", "").orEmpty())
+    }
+
+    private fun saveIpLocation(location: IpLocation) {
+        getSharedPreferences(PREFS_CACHE, Context.MODE_PRIVATE).edit()
+            .putString("ip_country_code", location.code)
+            .putString("ip_country_name", location.name)
+            .putLong("ip_country_at", System.currentTimeMillis())
+            .apply()
+    }
+
+    private fun loadCountryStations(country: Country, forceRefresh: Boolean = false) {
+        loadStationList(
+            cacheKey = "country_${country.code}",
+            path = "/json/stations/bycountrycodeexact/${country.code}?limit=100&order=clickcount&reverse=true&hidebroken=true",
+            loadingText = "LOADING ${country.name.uppercase()} STATIONS…",
+            emptyText = "NO STATIONS FOUND IN ${country.name.uppercase()}",
+            successText = { count -> "$count POPULAR STATIONS · ${country.name.uppercase()}" },
+            forceRefresh = forceRefresh,
+            isCurrent = { currentCountry == country.name }
+        )
+    }
+
+    private fun loadAllStations(forceRefresh: Boolean = false) {
+        loadStationList(
+            cacheKey = "all_popular",
+            path = "/json/stations/search?limit=100&order=clickcount&reverse=true&hidebroken=true",
+            loadingText = "LOADING POPULAR STATIONS · ALL COUNTRIES…",
+            emptyText = "NO STATIONS FOUND",
+            successText = { count -> "$count POPULAR STATIONS · ALL COUNTRIES" },
+            forceRefresh = forceRefresh,
+            isCurrent = { currentCountry == "All countries" }
+        )
+    }
+
+    private fun loadStationList(
+        cacheKey: String,
+        path: String,
+        loadingText: String,
+        emptyText: String,
+        successText: (Int) -> String,
+        forceRefresh: Boolean,
+        isCurrent: () -> Boolean
+    ) {
+        fun render(stations: List<Station>) {
+            results.removeAllViews()
+            if (stations.isEmpty()) {
+                status.text = emptyText
+            } else {
+                status.text = successText(stations.size)
+                stations.forEachIndexed { index, station -> addStationRow(station, index) }
+            }
+        }
+
+        if (!forceRefresh) {
+            stationMemoryCache[cacheKey]?.let { cached ->
+                render(cached)
+                return
+            }
+        }
         results.removeAllViews()
-        status.text = "LOADING POPULAR STATIONS · ALL COUNTRIES…"
+        status.text = loadingText
         worker.execute {
-            val json = fetchPath("/json/stations/search?limit=100&order=clickcount&reverse=true&hidebroken=true")
-            val stations = json?.let { parseStations(it) }
+            // Disk cache is read/written on the worker; memory cache covers same-session revisits.
+            val cachedEntry = readCacheEntry(cacheKey)
+            var stations: List<Station>? = if (!forceRefresh && cachedEntry != null && isFresh(cachedEntry, PLAYLIST_TTL_MS)) {
+                parseStations(cachedEntry.second)?.takeIf { it.isNotEmpty() }
+            } else null
+            if (stations == null) {
+                val json = fetchPath(path)
+                val fetched = json?.let { parseStations(it) }
+                stations = when {
+                    !fetched.isNullOrEmpty() -> {
+                        if (json != null) writeCache(cacheKey, json)
+                        fetched
+                    }
+                    fetched != null -> fetched
+                    else -> cachedEntry?.let { parseStations(it.second) } // stale cache on network failure
+                }
+            }
+            if (!stations.isNullOrEmpty()) stationMemoryCache[cacheKey] = stations
+            val loadedStations = stations
             runOnUiThread {
-                if (isFinishing || isDestroyed || currentCountry != "All countries") return@runOnUiThread
-                if (stations == null) {
+                if (isFinishing || isDestroyed || !isCurrent()) return@runOnUiThread
+                if (loadedStations == null) {
                     status.text = "DIRECTORY ERROR · ${lastApiError.take(34)}"
-                } else if (stations.isEmpty()) {
-                    status.text = "NO STATIONS FOUND"
                 } else {
-                    status.text = "${stations.size} POPULAR STATIONS · ALL COUNTRIES"
-                    stations.forEachIndexed { index, station -> addStationRow(station, index) }
+                    render(loadedStations)
                 }
             }
         }
@@ -422,11 +616,11 @@ class MainActivity : Activity() {
             val selectedCountry = countries.firstOrNull { it.code == selectedCountryCode }
             if (selectedCountry != null) {
                 currentCountry = selectedCountry.name
-                loadCountryStations(selectedCountry)
+                loadCountryStations(selectedCountry, forceRefresh = true)
             } else {
                 currentCountry = "All countries"
                 selectedCountryCode = null
-                loadAllStations()
+                loadAllStations(forceRefresh = true)
             }
             return
         }
@@ -439,9 +633,25 @@ class MainActivity : Activity() {
         val scope = countryAtSearch?.let { " · ${it.uppercase()}" }.orEmpty()
         status.text = "SEARCHING STATIONS$scope…"
         val encoded = URLEncoder.encode(query, "UTF-8")
+        val searchPath = "/json/stations/search?name=$encoded$countryFilter&limit=20&hidebroken=true"
+        val searchCacheKey = "search_${countryAtSearch}_${query.lowercase()}"
         worker.execute {
-            val response = fetchPath("/json/stations/search?name=$encoded$countryFilter&limit=20&hidebroken=true")
-            val stations = response?.let { parseStations(it) }
+            val cachedEntry = readCacheEntry(searchCacheKey)
+            var stations: List<Station>? = if (cachedEntry != null && isFresh(cachedEntry, PLAYLIST_TTL_MS)) {
+                parseStations(cachedEntry.second)?.takeIf { it.isNotEmpty() }
+            } else null
+            if (stations == null) {
+                val response = fetchPath(searchPath)
+                val fetched = response?.let { parseStations(it) }
+                stations = when {
+                    !fetched.isNullOrEmpty() -> {
+                        if (response != null) writeCache(searchCacheKey, response)
+                        fetched
+                    }
+                    fetched != null -> fetched
+                    else -> cachedEntry?.let { parseStations(it.second) }
+                }
+            }
             runOnUiThread {
                 if (isFinishing || isDestroyed || currentCountry != countryAtSearch) return@runOnUiThread
                 if (stations == null) {
@@ -612,6 +822,27 @@ class MainActivity : Activity() {
         override fun getIntrinsicHeight(): Int = 24
     }
 
+    private class StopIcon(color: Int) : Drawable() {
+        private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply { this.color = color; style = Paint.Style.FILL }
+
+        override fun draw(canvas: Canvas) {
+            val b = bounds
+            if (b.width() <= 0 || b.height() <= 0) return
+            canvas.save()
+            canvas.translate(b.left.toFloat(), b.top.toFloat())
+            canvas.scale(b.width() / 24f, b.height() / 24f)
+            canvas.drawRect(6f, 6f, 18f, 18f, paint)
+            canvas.restore()
+        }
+
+        override fun setAlpha(alpha: Int) { paint.alpha = alpha; invalidateSelf() }
+        override fun setColorFilter(colorFilter: ColorFilter?) { paint.colorFilter = colorFilter; invalidateSelf() }
+        @Deprecated("Deprecated in Android graphics API")
+        override fun getOpacity(): Int = PixelFormat.TRANSLUCENT
+        override fun getIntrinsicWidth(): Int = 24
+        override fun getIntrinsicHeight(): Int = 24
+    }
+
     private fun rounded(color: Int, radius: Int) = GradientDrawable().apply {
         setColor(color)
         cornerRadius = dp(radius).toFloat()
@@ -632,6 +863,14 @@ class MainActivity : Activity() {
 
     private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
 
+    private fun navigationBarHeightPx(): Int {
+        if (resources.configuration.orientation != Configuration.ORIENTATION_PORTRAIT) return 0
+        val heightRes = resources.getIdentifier("navigation_bar_height", "dimen", "android")
+        val showRes = resources.getIdentifier("config_showNavigationBar", "bool", "android")
+        if (heightRes <= 0 || showRes <= 0 || !resources.getBoolean(showRes)) return 0
+        return resources.getDimensionPixelSize(heightRes)
+    }
+
     override fun onDestroy() {
         keyHandler.removeCallbacks(t9Finalize)
         worker.shutdownNow()
@@ -640,4 +879,5 @@ class MainActivity : Activity() {
 
     private data class Station(val name: String, val streamUrl: String, val fallbackUrl: String?, val location: String, val tags: String)
     private data class Country(val name: String, val code: String, val stationCount: Int)
+    private data class IpLocation(val code: String, val name: String)
 }

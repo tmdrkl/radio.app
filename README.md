@@ -5,16 +5,24 @@ D-pad or hardware keypad, including legacy Android phones. Browse stations
 by country, search by name, and listen in the background — no account required.
 
 - **Package:** `app.radio.prime`
-- **Version:** 1.0 (versionCode 3, see `app/build.gradle`)
+- **Version:** 1.01 (versionCode 4, see `app/build.gradle`)
 - **Requires:** Android 4.4 (API 19) or newer · target/compile SDK 35
 
 ## Features
 
 - Browse the 100 most popular stations (by click count, broken streams
   hidden) for a country, or worldwide via **All countries**. On first launch
-  it defaults to **Indonesia** when available.
+  it defaults to the country detected from the device's public IP address
+  (no location permission needed), falling back to **Indonesia** when the
+  IP lookup fails or the detected country has no stations.
 - Search stations by name, scoped to the selected country (unscoped with
-  **All countries**). An empty search reloads the popular list.
+  **All countries**). An empty search reloads the popular list (and forces
+  a refresh of its cache).
+- Cached playlists: popular station lists, search results, the country
+  list, and the IP-detected country are cached on-device (station lists
+  for 6 hours, countries/IP country for 24 hours), so revisits and
+  relaunching load instantly without a network round trip. If a refresh
+  fails, the stale cached list is shown instead of an error.
 - Playback in a foreground service with notification controls, so audio
   keeps playing when the app is in the background.
 - Reliable streams: ExoPlayer with HLS support, automatic fallback to a
@@ -91,9 +99,10 @@ app/src/main/res/
 
 ## Releases
 
-See [GitHub Releases](https://github.com/tmdrkl/radio.app/releases). The
-v1.0.0 release APK is the R8-optimized, debug-signed build described above,
-for Android 4.4 (API 19) and newer.
+See [GitHub Releases](https://github.com/tmdrkl/radio.app/releases). Release
+APKs are the R8-optimized, debug-signed builds described above (~632 KB),
+for Android 4.4 (API 19) and newer. v1.01 adds the IP-based default country,
+on-device playlist caching, and small-screen bottom-bar fixes.
 
 ## License
 

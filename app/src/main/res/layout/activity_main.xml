@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/root_layout"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
     android:orientation="vertical"
@@ -181,14 +182,13 @@
             android:padding="10dp"
             android:scaleType="centerInside"
             android:contentDescription="Play or pause station" />
-        <Button
+        <ImageButton
             android:id="@+id/btn_stop"
             android:layout_width="48dp"
             android:layout_height="42dp"
             android:layout_marginStart="4dp"
-            android:backgroundTint="#34382F"
-            android:text="■"
-            android:textColor="#F4F3EC"
+            android:padding="12dp"
+            android:scaleType="centerInside"
             android:contentDescription="Stop station" />
     </LinearLayout>
 </LinearLayout>

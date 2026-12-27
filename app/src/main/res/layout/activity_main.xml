@@ -104,7 +104,7 @@
             android:layout_weight="1"
             android:background="@android:color/transparent"
             android:nextFocusUp="@id/et_station"
-            android:theme="@android:style/Theme.Material" />
+            android:theme="@android:style/Theme.Holo" />
     </LinearLayout>
 
     <TextView

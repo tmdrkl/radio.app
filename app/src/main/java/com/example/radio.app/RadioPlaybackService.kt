@@ -16,7 +16,10 @@ import java.security.cert.CertificateFactory
 import java.security.cert.CertPathValidatorException
 import javax.net.ssl.SSLContext
 import javax.net.ssl.HttpsURLConnection
+import javax.net.ssl.SSLException
 import javax.net.ssl.SSLHandshakeException
+import javax.net.ssl.SSLSocket
+import javax.net.ssl.SSLSocketFactory
 import javax.net.ssl.TrustManagerFactory
 import javax.net.ssl.X509TrustManager
 import com.google.android.exoplayer2.C
@@ -125,7 +128,7 @@ class RadioPlaybackService : Service() {
                 override fun onPlayerError(error: PlaybackException) {
                     if (player === next) {
                         val alternate = fallback?.takeIf { it.isNotBlank() && it != url }
-                            ?: url.takeIf { isCertificateTrustFailure(error) && it.startsWith("https://", ignoreCase = true) }
+                            ?: url.takeIf { it.startsWith("https://", ignoreCase = true) && isRecoverableWithHttp(error) }
                                 ?.replaceFirst("https://", "http://", ignoreCase = true)
                         handleStreamFailure(url, alternate, error.errorCode, 0)
                     }
@@ -152,11 +155,12 @@ class RadioPlaybackService : Service() {
         }
     }
 
-    private fun isCertificateTrustFailure(error: Throwable): Boolean {
+    private fun isRecoverableWithHttp(error: Throwable): Boolean {
         var cause: Throwable? = error
         while (cause != null) {
             if (cause is CertPathValidatorException ||
-                (cause is SSLHandshakeException && cause.message.orEmpty().contains("trust anchor", ignoreCase = true)) ||
+                cause is SSLHandshakeException ||
+                cause is SSLException ||
                 cause.message.orEmpty().contains("Trust anchor for certification path not found", ignoreCase = true)
             ) return true
             cause = cause.cause
@@ -188,8 +192,36 @@ class RadioPlaybackService : Service() {
             val sslContext = SSLContext.getInstance("TLS").apply {
                 init(null, arrayOf(trustManager), null)
             }
-            HttpsURLConnection.setDefaultSSLSocketFactory(sslContext.socketFactory)
+            val socketFactory = if (Build.VERSION.SDK_INT <= Build.VERSION_CODES.KITKAT) {
+                Tls12SocketFactory(sslContext.socketFactory)
+            } else {
+                sslContext.socketFactory
+            }
+            HttpsURLConnection.setDefaultSSLSocketFactory(socketFactory)
         } catch (_: Exception) { }
+    }
+
+    private class Tls12SocketFactory(private val delegate: SSLSocketFactory) : SSLSocketFactory() {
+        private fun patch(socket: java.net.Socket): java.net.Socket {
+            if (socket is SSLSocket) {
+                val protocols = socket.enabledProtocols.toMutableSet()
+                protocols.add("TLSv1.1")
+                protocols.add("TLSv1.2")
+                socket.enabledProtocols = protocols.toTypedArray()
+            }
+            return socket
+        }
+
+        override fun getDefaultCipherSuites(): Array<String> = delegate.defaultCipherSuites
+        override fun getSupportedCipherSuites(): Array<String> = delegate.supportedCipherSuites
+        override fun createSocket(s: java.net.Socket, host: String, port: Int, autoClose: Boolean): java.net.Socket =
+            patch(delegate.createSocket(s, host, port, autoClose))
+        override fun createSocket(host: String, port: Int): java.net.Socket = patch(delegate.createSocket(host, port))
+        override fun createSocket(host: String, port: Int, localHost: java.net.InetAddress, localPort: Int): java.net.Socket =
+            patch(delegate.createSocket(host, port, localHost, localPort))
+        override fun createSocket(host: java.net.InetAddress, port: Int): java.net.Socket = patch(delegate.createSocket(host, port))
+        override fun createSocket(address: java.net.InetAddress, port: Int, localAddress: java.net.InetAddress, localPort: Int): java.net.Socket =
+            patch(delegate.createSocket(address, port, localAddress, localPort))
     }
 
     private fun createHttpDataSourceFactory(): DefaultHttpDataSource.Factory {
@@ -284,18 +316,21 @@ class RadioPlaybackService : Service() {
             @Suppress("DEPRECATION")
             Notification.Builder(this)
         }
-        return builder
+        val notificationBuilder = builder
             .setSmallIcon(android.R.drawable.ic_media_play)
             .setContentTitle(stationName)
             .setContentText(playbackStatus)
             .setContentIntent(openIntent)
-            .setCategory(Notification.CATEGORY_TRANSPORT)
-            .setVisibility(Notification.VISIBILITY_PUBLIC)
             .setOnlyAlertOnce(true)
             .setOngoing(isActive)
             .addAction(android.R.drawable.ic_media_pause, if (isPlaying) "Pause" else "Play", toggleIntent)
             .addAction(android.R.drawable.ic_menu_close_clear_cancel, "Stop", stopIntent)
-            .build()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
+            notificationBuilder
+                .setCategory(Notification.CATEGORY_TRANSPORT)
+                .setVisibility(Notification.VISIBILITY_PUBLIC)
+        }
+        return notificationBuilder.build()
     }
 
     private fun pendingFlags(): Int = PendingIntent.FLAG_UPDATE_CURRENT or

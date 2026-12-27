@@ -1,0 +1,194 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/root_layout"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:orientation="vertical"
+    android:background="#10120F"
+    android:paddingStart="12dp"
+    android:paddingEnd="12dp"
+    android:paddingTop="8dp"
+    android:paddingBottom="8dp">
+
+    <LinearLayout
+        android:id="@+id/search_box"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:gravity="center_vertical"
+        android:orientation="horizontal">
+        <TextView
+            android:layout_width="34dp"
+            android:layout_height="34dp"
+            android:background="#C5F36B"
+            android:gravity="center"
+            android:text="♪"
+            android:textColor="#171A12"
+            android:textSize="20sp" />
+        <TextView
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_marginStart="8dp"
+            android:layout_weight="1"
+            android:text="Radio"
+            android:textColor="#F4F3EC"
+            android:textSize="20sp"
+            android:fontFamily="sans-serif-medium" />
+        <TextView
+            android:id="@+id/tv_status"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:text="READY"
+            android:textColor="#C5F36B"
+            android:textSize="10sp"
+            android:fontFamily="sans-serif-medium"
+            android:maxWidth="82dp"
+            android:gravity="end"
+            android:maxLines="2" />
+    </LinearLayout>
+
+    <LinearLayout
+        android:id="@+id/country_box"
+        android:layout_width="match_parent"
+        android:layout_height="44dp"
+        android:layout_marginTop="10dp"
+        android:background="#20231D"
+        android:gravity="center_vertical"
+        android:orientation="horizontal"
+        android:paddingStart="12dp"
+        android:paddingEnd="8dp">
+        <EditText
+            android:id="@+id/et_station"
+            android:layout_width="0dp"
+            android:layout_height="match_parent"
+            android:layout_weight="1"
+            android:background="@android:color/transparent"
+            android:hint="Search radio stations"
+            android:imeOptions="actionSearch"
+            android:inputType="text"
+            android:nextFocusRight="@id/btn_play"
+            android:nextFocusDown="@id/sp_country"
+            android:maxLines="1"
+            android:textColor="#F4F3EC"
+            android:textColorHint="#92958C"
+            android:importantForAutofill="no" />
+        <Button
+            android:id="@+id/btn_play"
+            android:layout_width="76dp"
+            android:layout_height="36dp"
+            android:backgroundTint="#C5F36B"
+            android:text="Search"
+            android:textAllCaps="false"
+            android:textColor="#171A12" />
+    </LinearLayout>
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="40dp"
+        android:layout_marginTop="6dp"
+        android:background="#20231D"
+        android:gravity="center_vertical"
+        android:orientation="horizontal"
+        android:paddingStart="12dp"
+        android:paddingEnd="8dp">
+        <TextView
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:text="Country"
+            android:textColor="#A9ADA2"
+            android:textSize="13sp" />
+        <Spinner
+            android:id="@+id/sp_country"
+            android:layout_width="0dp"
+            android:layout_height="match_parent"
+            android:layout_marginStart="8dp"
+            android:layout_weight="1"
+            android:background="@android:color/transparent"
+            android:nextFocusUp="@id/et_station"
+            android:theme="@android:style/Theme.Material" />
+    </LinearLayout>
+
+    <TextView
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="10dp"
+        android:text="STATIONS"
+        android:textColor="#A9ADA2"
+        android:textSize="11sp"
+        android:fontFamily="sans-serif-medium"
+        android:letterSpacing="0.12" />
+
+    <ScrollView
+        android:layout_width="match_parent"
+        android:layout_height="0dp"
+        android:layout_weight="1"
+        android:layout_marginTop="4dp"
+        android:fillViewport="true">
+        <LinearLayout
+            android:id="@+id/station_results"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="vertical" />
+    </ScrollView>
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="6dp"
+        android:background="#20231D"
+        android:gravity="center_vertical"
+        android:orientation="horizontal"
+        android:padding="8dp">
+        <TextView
+            android:layout_width="40dp"
+            android:layout_height="40dp"
+            android:background="#30352A"
+            android:gravity="center"
+            android:text="♫"
+            android:textColor="#C5F36B"
+            android:textSize="22sp" />
+        <LinearLayout
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_marginStart="12dp"
+            android:layout_weight="1"
+            android:orientation="vertical">
+            <TextView
+                android:id="@+id/tv_now_playing"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:text="Choose a station"
+                android:textColor="#F4F3EC"
+                android:textSize="15sp"
+                android:fontFamily="sans-serif-medium"
+                android:maxLines="1"
+                android:ellipsize="end" />
+            <TextView
+                android:id="@+id/tv_now_detail"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="2dp"
+                android:text="Live radio"
+                android:textColor="#A9ADA2"
+                android:textSize="12sp"
+                android:maxLines="1"
+                android:ellipsize="end" />
+        </LinearLayout>
+        <ImageButton
+            android:id="@+id/btn_toggle"
+            android:layout_width="52dp"
+            android:layout_height="42dp"
+            android:layout_marginStart="8dp"
+            android:background="#C5F36B"
+            android:padding="10dp"
+            android:scaleType="centerInside"
+            android:contentDescription="Play or pause station" />
+        <ImageButton
+            android:id="@+id/btn_stop"
+            android:layout_width="48dp"
+            android:layout_height="42dp"
+            android:layout_marginStart="4dp"
+            android:padding="12dp"
+            android:scaleType="centerInside"
+            android:contentDescription="Stop station" />
+    </LinearLayout>
+</LinearLayout>

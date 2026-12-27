@@ -1,7 +1,5 @@
 <resources>
-    <style name="Theme.RadioApp" parent="android:style/Theme.Material.Light.NoActionBar">
-        <item name="android:colorAccent">#C5F36B</item>
-        <item name="android:windowLightStatusBar">false</item>
+    <style name="Theme.RadioApp" parent="android:style/Theme.Holo.Light.NoActionBar">
         <item name="android:windowActionModeOverlay">true</item>
     </style>
 </resources>

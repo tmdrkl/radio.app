@@ -5,7 +5,7 @@ D-pad or hardware keypad, including legacy Android phones. Browse stations
 by country, search by name, and listen in the background — no account required.
 
 - **Package:** `app.radio.prime`
-- **Version:** 1.02 (versionCode 5, see `app/build.gradle`)
+- **Version:** 1.03 (versionCode 6, see `app/build.gradle`)
 - **Requires:** Android 4.4 (API 19) or newer · target/compile SDK 35
 
 ## Features

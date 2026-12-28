@@ -135,15 +135,15 @@ class MainActivity : Activity() {
         toggleButton = findViewById(R.id.btn_toggle)
         setPlaybackIcon(false)
         countrySpinner = findViewById(R.id.sp_country)
-        val searchBox: View = findViewById(R.id.search_box)
-        val countryBox: View = findViewById(R.id.country_box)
-        setFocusOutline(searchBox, panel, 10)
-        setFocusOutline(countryBox, panel, 10)
+        val searchRow: View = findViewById(R.id.country_box)
+        val countryRow: View = findViewById(R.id.country_row)
+        searchRow.background = rounded(panel, 10)
+        countryRow.background = rounded(panel, 10)
         searchField.onFocusChangeListener = View.OnFocusChangeListener { _, focused ->
-            setOutline(searchBox, focused, panel, 10)
+            setOutline(searchRow, focused, panel, 10)
         }
         countrySpinner.onFocusChangeListener = View.OnFocusChangeListener { _, focused ->
-            setOutline(countryBox, focused, panel, 10)
+            setOutline(countryRow, focused, panel, 10)
         }
         setFocusOutline(findViewById(R.id.btn_play), lime, 8)
         setFocusOutline(toggleButton, lime, 8)
@@ -737,7 +737,7 @@ class MainActivity : Activity() {
         nowPlaying.text = station.name
         nowDetail.text = station.location.ifBlank { "Connecting to live stream…" }
         status.text = "CONNECTING TO STATION…"
-        setPlaybackIcon(true)
+        setPlaybackIcon(false)
         val intent = Intent(this, RadioPlaybackService::class.java)
             .setAction(RadioPlaybackService.ACTION_PLAY)
             .putExtra(RadioPlaybackService.EXTRA_NAME, station.name)

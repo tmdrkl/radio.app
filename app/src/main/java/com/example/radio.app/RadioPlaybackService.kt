@@ -7,6 +7,7 @@ import android.app.PendingIntent
 import android.app.Service
 import android.content.Context
 import android.content.Intent
+import android.media.AudioManager
 import android.os.Binder
 import android.os.Build
 import android.os.IBinder
@@ -52,6 +53,26 @@ class RadioPlaybackService : Service() {
     private var fallbackUrl: String? = null
     private var currentUrl: String = ""
     private var prepared = false
+    private var pausedByFocusLoss = false
+    private val audioFocusChangeListener = AudioManager.OnAudioFocusChangeListener { focusChange ->
+        when (focusChange) {
+            AudioManager.AUDIOFOCUS_LOSS -> stopPlayback()
+            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> {
+                if (isPlaying) {
+                    pausedByFocusLoss = true
+                    player?.pause()
+                }
+            }
+            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK -> player?.volume = 0.2f
+            AudioManager.AUDIOFOCUS_GAIN -> {
+                player?.volume = 1f
+                if (pausedByFocusLoss && isActive) {
+                    pausedByFocusLoss = false
+                    player?.play()
+                }
+            }
+        }
+    }
     var stationName: String = "Choose a station"
         private set
     var stationLocation: String = "Live radio"
@@ -94,8 +115,19 @@ class RadioPlaybackService : Service() {
         releasePlayer()
         currentUrl = url
         isPlaying = false
+        pausedByFocusLoss = false
         playbackStatus = "Connecting…"
         publishState()
+        if (url.isBlank()) {
+            handleStreamFailure(url, fallback, 0, 0)
+            return
+        }
+        if (!requestAudioFocus()) {
+            isPlaying = false
+            playbackStatus = "Audio focus denied"
+            publishState()
+            return
+        }
         try {
             val httpFactory = createHttpDataSourceFactory()
             val next = ExoPlayer.Builder(this)
@@ -149,8 +181,9 @@ class RadioPlaybackService : Service() {
             beginStream(fallback, null)
         } else {
             isPlaying = false
-            playbackStatus = "Stream error $what/$extra"
+            playbackStatus = if (what == 0 && extra == 0) "Stream unavailable" else "Stream error $what/$extra"
             releasePlayer()
+            abandonAudioFocus()
             publishState()
         }
     }
@@ -240,9 +273,15 @@ class RadioPlaybackService : Service() {
         if (!prepared) return
         try {
             if (isPlaying) {
+                pausedByFocusLoss = false
                 current.pause()
                 playbackStatus = "Paused"
             } else {
+                if (!requestAudioFocus()) {
+                    playbackStatus = "Audio focus denied"
+                    publishState()
+                    return
+                }
                 current.play()
                 playbackStatus = "Connecting…"
             }
@@ -256,8 +295,11 @@ class RadioPlaybackService : Service() {
 
     private fun stopPlayback() {
         releasePlayer()
+        abandonAudioFocus()
         isActive = false
         isPlaying = false
+        pausedByFocusLoss = false
+        fallbackUrl = null
         stationName = "Choose a station"
         stationLocation = "Live radio"
         currentUrl = ""
@@ -316,6 +358,7 @@ class RadioPlaybackService : Service() {
             @Suppress("DEPRECATION")
             Notification.Builder(this)
         }
+        val toggleIcon = if (isPlaying) android.R.drawable.ic_media_pause else android.R.drawable.ic_media_play
         val notificationBuilder = builder
             .setSmallIcon(android.R.drawable.ic_media_play)
             .setContentTitle(stationName)
@@ -323,7 +366,7 @@ class RadioPlaybackService : Service() {
             .setContentIntent(openIntent)
             .setOnlyAlertOnce(true)
             .setOngoing(isActive)
-            .addAction(android.R.drawable.ic_media_pause, if (isPlaying) "Pause" else "Play", toggleIntent)
+            .addAction(toggleIcon, if (isPlaying) "Pause" else "Play", toggleIntent)
             .addAction(android.R.drawable.ic_menu_close_clear_cancel, "Stop", stopIntent)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
             notificationBuilder
@@ -346,6 +389,26 @@ class RadioPlaybackService : Service() {
 
     override fun onDestroy() {
         releasePlayer()
+        abandonAudioFocus()
+        isActive = false
+        isPlaying = false
+        prepared = false
+        broadcastState()
         super.onDestroy()
+    }
+
+    private fun requestAudioFocus(): Boolean {
+        val audio = getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return true
+        val result = audio.requestAudioFocus(
+            audioFocusChangeListener,
+            AudioManager.STREAM_MUSIC,
+            AudioManager.AUDIOFOCUS_GAIN
+        )
+        return result == AudioManager.AUDIOFOCUS_REQUEST_GRANTED
+    }
+
+    private fun abandonAudioFocus() {
+        val audio = getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return
+        audio.abandonAudioFocus(audioFocusChangeListener)
     }
 }

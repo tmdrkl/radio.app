@@ -100,9 +100,11 @@ app/src/main/res/
 ## Releases
 
 See [GitHub Releases](https://github.com/tmdrkl/radio.app/releases). Release
-APKs are the R8-optimized, debug-signed builds described above (~632 KB),
-for Android 4.4 (API 19) and newer. v1.01 adds the IP-based default country,
-on-device playlist caching, and small-screen bottom-bar fixes.
+APKs are the R8-optimized, debug-signed builds described above (~672 KB),
+for Android 4.4 (API 19) and newer.
+
+- **v1.03** — Fixes D-pad focus highlighting, corrects play/pause notification icon, adds audio-focus handling, and hardens playback/error state handling.
+- **v1.01** — Adds IP-based default country, on-device playlist caching, and small-screen bottom-bar fixes.
 
 ## License
 

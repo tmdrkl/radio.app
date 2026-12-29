@@ -5,8 +5,10 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.media.AudioManager
 import android.os.Binder
 import android.os.Build
@@ -73,6 +75,18 @@ class RadioPlaybackService : Service() {
             }
         }
     }
+    private val noisyReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            if (intent?.action == AudioManager.ACTION_AUDIO_BECOMING_NOISY && isPlaying) {
+                // Headphones unplugged: pause instead of blasting audio from the speaker.
+                pausedByFocusLoss = false
+                player?.pause()
+                playbackStatus = "Paused"
+                publishState()
+            }
+        }
+    }
+    private var noisyReceiverRegistered = false
     var stationName: String = "Choose a station"
         private set
     var stationLocation: String = "Live radio"
@@ -88,6 +102,14 @@ class RadioPlaybackService : Service() {
         super.onCreate()
         configureTrustAnchors()
         createNotificationChannel()
+        val noisyFilter = IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY)
+        if (Build.VERSION.SDK_INT >= 33) {
+            registerReceiver(noisyReceiver, noisyFilter, Context.RECEIVER_NOT_EXPORTED)
+        } else {
+            @Suppress("DEPRECATION")
+            registerReceiver(noisyReceiver, noisyFilter)
+        }
+        noisyReceiverRegistered = true
     }
 
     override fun onBind(intent: Intent?): IBinder = binder
@@ -111,12 +133,12 @@ class RadioPlaybackService : Service() {
         return START_NOT_STICKY
     }
 
-    private fun beginStream(url: String, fallback: String?) {
+    private fun beginStream(url: String, fallback: String?, statusText: String = "Connecting…") {
         releasePlayer()
         currentUrl = url
         isPlaying = false
         pausedByFocusLoss = false
-        playbackStatus = "Connecting…"
+        playbackStatus = statusText
         publishState()
         if (url.isBlank()) {
             handleStreamFailure(url, fallback, 0, 0)
@@ -176,9 +198,7 @@ class RadioPlaybackService : Service() {
 
     private fun handleStreamFailure(url: String, fallback: String?, what: Int, extra: Int) {
         if (!fallback.isNullOrBlank() && fallback != url) {
-            playbackStatus = "Trying alternate stream…"
-            publishState()
-            beginStream(fallback, null)
+            beginStream(fallback, null, statusText = "Trying alternate stream…")
         } else {
             isPlaying = false
             playbackStatus = if (what == 0 && extra == 0) "Stream unavailable" else "Stream error $what/$extra"
@@ -388,6 +408,10 @@ class RadioPlaybackService : Service() {
     }
 
     override fun onDestroy() {
+        if (noisyReceiverRegistered) {
+            try { unregisterReceiver(noisyReceiver) } catch (_: IllegalArgumentException) { }
+            noisyReceiverRegistered = false
+        }
         releasePlayer()
         abandonAudioFocus()
         isActive = false

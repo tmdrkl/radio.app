@@ -52,6 +52,7 @@ class MainActivity : Activity() {
         private const val IP_LOCATION_TTL_MS = 86400000L // 24 hours
         private const val KEY_COUNTRIES = "countries"
         private const val PREFS_CACHE = "radio_cache"
+        private const val PREF_SELECTED_COUNTRY = "selected_country_code" // "ALL" or ISO code; absent = auto-detect
     }
 
     private val worker = Executors.newSingleThreadExecutor()
@@ -155,6 +156,7 @@ class MainActivity : Activity() {
             override fun onItemSelected(parent: AdapterView<*>?, view: View?, position: Int, id: Long) {
                 if (!loadingCountries && position >= 0) {
                     if (position == 0) {
+                        saveSelectedCountry(null)
                         if (currentCountry != "All countries") {
                             currentCountry = "All countries"
                             selectedCountryCode = null
@@ -162,6 +164,7 @@ class MainActivity : Activity() {
                         }
                     } else {
                         val country = countries.getOrNull(position - 1) ?: return
+                        saveSelectedCountry(country.code)
                         if (currentCountry != country.name) {
                             currentCountry = country.name
                             selectedCountryCode = country.code
@@ -315,10 +318,20 @@ class MainActivity : Activity() {
                     else -> cachedEntry?.let { parseCountries(it.second) } // stale cache on network failure
                 }
             }
-            var detectedLocation = readCachedIpLocation()
-            if (found != null && detectedLocation == null) {
-                detectedLocation = detectIpLocation()
-                detectedLocation?.let { saveIpLocation(it) }
+            val savedSelection = readSavedCountrySelection()
+            val savedCountryIndex = if (found != null && savedSelection != null && savedSelection != "ALL") {
+                found.indexOfFirst { it.code.equals(savedSelection, ignoreCase = true) }
+            } else null
+            val useSavedAll = savedSelection == "ALL"
+            val useSavedCountry = savedCountryIndex != null && savedCountryIndex >= 0
+            val needsDefault = found != null && !useSavedAll && !useSavedCountry
+            var detectedLocation: IpLocation? = null
+            if (needsDefault) {
+                detectedLocation = readCachedIpLocation()
+                if (detectedLocation == null) {
+                    detectedLocation = detectIpLocation()
+                    detectedLocation?.let { saveIpLocation(it) }
+                }
             }
             runOnUiThread {
                 if (isFinishing || isDestroyed) return@runOnUiThread
@@ -331,13 +344,20 @@ class MainActivity : Activity() {
                 countries = found
                 loadingCountries = true
                 countrySpinner.adapter = countryAdapter(listOf("All countries") + found.map { "${it.name} · ${it.stationCount} stations" })
-                val detectedIndex = detectedLocation?.let { location ->
-                    found.indexOfFirst { it.code.equals(location.code, ignoreCase = true) }
-                        .takeIf { it >= 0 }
-                        ?: found.indexOfFirst { location.name.isNotBlank() && it.name.equals(location.name, ignoreCase = true) }
-                } ?: -1
+                val detectedIndex = if (needsDefault) {
+                    detectedLocation?.let { location ->
+                        found.indexOfFirst { it.code.equals(location.code, ignoreCase = true) }
+                            .takeIf { it >= 0 }
+                            ?: found.indexOfFirst { location.name.isNotBlank() && it.name.equals(location.name, ignoreCase = true) }
+                    } ?: -1
+                } else -1
                 val indonesiaIndex = found.indexOfFirst { it.name.equals("Indonesia", ignoreCase = true) }
-                val defaultIndex = if (detectedIndex >= 0) detectedIndex else indonesiaIndex
+                val defaultIndex = when {
+                    useSavedCountry -> savedCountryIndex
+                    useSavedAll -> -1
+                    detectedIndex >= 0 -> detectedIndex
+                    else -> indonesiaIndex
+                }
                 val defaultCountry = found.getOrNull(defaultIndex)
                 currentCountry = defaultCountry?.name ?: "All countries"
                 selectedCountryCode = defaultCountry?.code
@@ -432,6 +452,12 @@ class MainActivity : Activity() {
     private fun isFresh(entry: Pair<Long, String>, ttlMs: Long): Boolean =
         System.currentTimeMillis() - entry.first in 0..ttlMs
 
+    private fun cacheStationsInMemory(key: String, stations: List<Station>) {
+        // Bound growth from repeated searches; station lists are cheap to reload from disk cache.
+        if (stationMemoryCache.size >= 80) stationMemoryCache.clear()
+        stationMemoryCache[key] = stations
+    }
+
     private fun readCachedIpLocation(): IpLocation? {
         val prefs = getSharedPreferences(PREFS_CACHE, Context.MODE_PRIVATE)
         val code = prefs.getString("ip_country_code", null)?.trim().orEmpty()
@@ -447,6 +473,16 @@ class MainActivity : Activity() {
             .putLong("ip_country_at", System.currentTimeMillis())
             .apply()
     }
+
+    private fun saveSelectedCountry(countryCode: String?) {
+        val value = countryCode?.trim()?.uppercase()?.takeIf { it.isNotEmpty() } ?: "ALL"
+        getSharedPreferences(PREFS_CACHE, Context.MODE_PRIVATE).edit()
+            .putString(PREF_SELECTED_COUNTRY, value)
+            .apply()
+    }
+
+    private fun readSavedCountrySelection(): String? =
+        getSharedPreferences(PREFS_CACHE, Context.MODE_PRIVATE).getString(PREF_SELECTED_COUNTRY, null)
 
     private fun loadCountryStations(country: Country, forceRefresh: Boolean = false) {
         loadStationList(
@@ -517,7 +553,7 @@ class MainActivity : Activity() {
                     else -> cachedEntry?.let { parseStations(it.second) } // stale cache on network failure
                 }
             }
-            if (!stations.isNullOrEmpty()) stationMemoryCache[cacheKey] = stations
+            if (!stations.isNullOrEmpty()) cacheStationsInMemory(cacheKey, stations)
             val loadedStations = stations
             runOnUiThread {
                 if (isFinishing || isDestroyed || !isCurrent()) return@runOnUiThread
@@ -686,16 +722,36 @@ class MainActivity : Activity() {
         stations
     } catch (_: Exception) { null }
 
+    private fun refreshRowSelection() {
+        val selectedUrl = currentStation?.streamUrl
+        for (i in 0 until results.childCount) {
+            val row = results.getChildAt(i) as? LinearLayout ?: continue
+            val isSelected = row.tag as? String == selectedUrl && selectedUrl != null
+            val baseColor = if (isSelected) Color.rgb(46, 52, 38) else panel
+            if (row.isFocused) {
+                setOutline(row, true, baseColor, 14)
+            } else {
+                row.background = rounded(baseColor, 14)
+            }
+            row.onFocusChangeListener = View.OnFocusChangeListener { focusedView, focused ->
+                setOutline(focusedView, focused, baseColor, 14)
+            }
+        }
+    }
+
     private fun addStationRow(station: Station, index: Int) {
+        val isSelected = currentStation?.streamUrl == station.streamUrl
+        val baseColor = if (isSelected) Color.rgb(46, 52, 38) else panel
         val row = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = android.view.Gravity.CENTER_VERTICAL
             setPadding(dp(15), dp(13), dp(14), dp(13))
-            background = rounded(panel, 14)
+            background = rounded(baseColor, 14)
             isClickable = true
             isFocusable = true
+            tag = station.streamUrl
         }
-        setFocusOutline(row, panel, 14)
+        setFocusOutline(row, baseColor, 14)
         if (index == 0) {
             row.id = View.generateViewId()
             row.nextFocusUpId = R.id.sp_country
@@ -734,6 +790,7 @@ class MainActivity : Activity() {
 
     private fun playStation(station: Station) {
         currentStation = station
+        refreshRowSelection()
         nowPlaying.text = station.name
         nowDetail.text = station.location.ifBlank { "Connecting to live stream…" }
         status.text = "CONNECTING TO STATION…"
@@ -755,6 +812,7 @@ class MainActivity : Activity() {
     private fun stopPlayback() {
         startService(Intent(this, RadioPlaybackService::class.java).setAction(RadioPlaybackService.ACTION_STOP))
         currentStation = null
+        refreshRowSelection()
         setPlaybackIcon(false)
         nowPlaying.text = "Choose a station"
         nowDetail.text = "Live radio"
@@ -768,9 +826,9 @@ class MainActivity : Activity() {
     private fun applyPlaybackState(intent: Intent) {
         val active = intent.getBooleanExtra("is_active", false)
         val playing = intent.getBooleanExtra("is_playing", false)
-        val name = intent.getStringExtra(RadioPlaybackService.EXTRA_NAME) ?: "Choose a station"
-        val location = intent.getStringExtra(RadioPlaybackService.EXTRA_LOCATION) ?: "Live radio"
-        val playbackStatus = intent.getStringExtra("playback_status") ?: "READY"
+        val name = intent.getStringExtra(RadioPlaybackService.EXTRA_NAME)?.takeIf { it.isNotBlank() } ?: "Choose a station"
+        val location = intent.getStringExtra(RadioPlaybackService.EXTRA_LOCATION)?.takeIf { it.isNotBlank() } ?: "Live radio"
+        val playbackStatus = intent.getStringExtra("playback_status")?.takeIf { it.isNotBlank() } ?: "READY"
         if (active) {
             nowPlaying.text = name
             nowDetail.text = location
@@ -778,6 +836,7 @@ class MainActivity : Activity() {
             setPlaybackIcon(playing)
         } else {
             currentStation = null
+            refreshRowSelection()
             nowPlaying.text = "Choose a station"
             nowDetail.text = "Live radio"
             status.text = "READY TO TUNE IN"

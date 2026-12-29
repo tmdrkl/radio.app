@@ -14,7 +14,8 @@ by country, search by name, and listen in the background — no account required
   hidden) for a country, or worldwide via **All countries**. On first launch
   it defaults to the country detected from the device's public IP address
   (no location permission needed), falling back to **Indonesia** when the
-  IP lookup fails or the detected country has no stations.
+  IP lookup fails or the detected country has no stations. Your last country
+  choice is remembered across launches.
 - Search stations by name, scoped to the selected country (unscoped with
   **All countries**). An empty search reloads the popular list (and forces
   a refresh of its cache).
@@ -24,7 +25,8 @@ by country, search by name, and listen in the background — no account required
   relaunching load instantly without a network round trip. If a refresh
   fails, the stale cached list is shown instead of an error.
 - Playback in a foreground service with notification controls, so audio
-  keeps playing when the app is in the background.
+  keeps playing when the app is in the background. Playback pauses when
+  headphones are unplugged.
 - Reliable streams: ExoPlayer with HLS support, automatic fallback to a
   station's alternate URL, and an HTTPS→HTTP retry when a certificate
   can't be validated (common on old Android versions).

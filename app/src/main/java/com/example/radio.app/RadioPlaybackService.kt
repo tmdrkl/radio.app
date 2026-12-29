@@ -124,7 +124,9 @@ class RadioPlaybackService : Service() {
                 isPlaying = false
                 playbackStatus = "Connecting…"
                 startForeground(NOTIFICATION_ID, buildNotification())
-                beginStream(intent.getStringExtra(EXTRA_URL).orEmpty(), fallbackUrl)
+                val primary = intent.getStringExtra(EXTRA_URL).orEmpty()
+                val alternates = listOfNotNull(fallbackUrl?.takeIf { it.isNotBlank() && it != primary })
+                beginStream(primary, alternates)
             }
             ACTION_TOGGLE -> togglePlayback()
             ACTION_STOP -> stopPlayback()
@@ -133,7 +135,7 @@ class RadioPlaybackService : Service() {
         return START_NOT_STICKY
     }
 
-    private fun beginStream(url: String, fallback: String?, statusText: String = "Connecting…") {
+    private fun beginStream(url: String, alternates: List<String> = emptyList(), statusText: String = "Connecting…") {
         releasePlayer()
         currentUrl = url
         isPlaying = false
@@ -141,7 +143,7 @@ class RadioPlaybackService : Service() {
         playbackStatus = statusText
         publishState()
         if (url.isBlank()) {
-            handleStreamFailure(url, fallback, 0, 0)
+            handleStreamFailure(url, alternates, 0, 0)
             return
         }
         if (!requestAudioFocus()) {
@@ -181,10 +183,10 @@ class RadioPlaybackService : Service() {
 
                 override fun onPlayerError(error: PlaybackException) {
                     if (player === next) {
-                        val alternate = fallback?.takeIf { it.isNotBlank() && it != url }
-                            ?: url.takeIf { it.startsWith("https://", ignoreCase = true) && isRecoverableWithHttp(error) }
-                                ?.replaceFirst("https://", "http://", ignoreCase = true)
-                        handleStreamFailure(url, alternate, error.errorCode, 0)
+                        val nextAlternates = alternates.ifEmpty { guessAlternates(url, error) }
+                            .filter { it.isNotBlank() && it != url }
+                            .distinct()
+                        handleStreamFailure(url, nextAlternates, error.errorCode, 0)
                     }
                 }
             })
@@ -192,13 +194,14 @@ class RadioPlaybackService : Service() {
             next.prepare()
             next.playWhenReady = true
         } catch (_: Exception) {
-            handleStreamFailure(url, fallback, 0, 0)
+            handleStreamFailure(url, alternates, 0, 0)
         }
     }
 
-    private fun handleStreamFailure(url: String, fallback: String?, what: Int, extra: Int) {
-        if (!fallback.isNullOrBlank() && fallback != url) {
-            beginStream(fallback, null, statusText = "Trying alternate stream…")
+    private fun handleStreamFailure(url: String, alternates: List<String>, what: Int, extra: Int) {
+        val next = alternates.firstOrNull { it.isNotBlank() && it != url }
+        if (next != null) {
+            beginStream(next, alternates.dropWhile { it != next }.drop(1), statusText = "Trying alternate stream…")
         } else {
             isPlaying = false
             playbackStatus = if (what == 0 && extra == 0) "Stream unavailable" else "Stream error $what/$extra"
@@ -219,6 +222,31 @@ class RadioPlaybackService : Service() {
             cause = cause.cause
         }
         return false
+    }
+
+    private fun guessAlternates(url: String, error: Throwable): List<String> {
+        if (!isRecoverableWithHttp(error)) return emptyList()
+        val candidates = mutableListOf<String>()
+        try {
+            val uri = java.net.URI(url)
+            val host = uri.host
+            val path = uri.path.orEmpty()
+            if (!host.isNullOrBlank()) {
+                // Common Icecast-behind-nginx pattern: /radio/8000/mount -> http://host:8000/mount
+                val m = Regex("^/(?:radio|stream|listen)/(\\d+)(/.*)$").find(path)
+                if (m != null) {
+                    val port = m.groupValues[1]
+                    val rest = m.groupValues[2]
+                    if (port != "80" && port != "443") {
+                        candidates.add("http://$host:$port$rest")
+                    }
+                }
+            }
+        } catch (_: Exception) { }
+        if (url.startsWith("https://", ignoreCase = true)) {
+            candidates.add(url.replaceFirst("https://", "http://", ignoreCase = true))
+        }
+        return candidates.distinct().filter { it != url }
     }
 
     private fun configureTrustAnchors() {
@@ -257,10 +285,24 @@ class RadioPlaybackService : Service() {
     private class Tls12SocketFactory(private val delegate: SSLSocketFactory) : SSLSocketFactory() {
         private fun patch(socket: java.net.Socket): java.net.Socket {
             if (socket is SSLSocket) {
+                val supportedProtocols = socket.supportedProtocols.toSet()
                 val protocols = socket.enabledProtocols.toMutableSet()
                 protocols.add("TLSv1.1")
                 protocols.add("TLSv1.2")
-                socket.enabledProtocols = protocols.toTypedArray()
+                socket.enabledProtocols = protocols.filter { it in supportedProtocols }.toTypedArray()
+
+                // KitKat disables many TLS 1.2 / ECDHE cipher suites by default; some
+                // stations (e.g. Let's Encrypt ECDSA endpoints) need them to handshake.
+                val supportedCiphers = socket.supportedCipherSuites
+                val enabledCiphers = socket.enabledCipherSuites.toMutableSet()
+                for (cipher in supportedCiphers) {
+                    if (cipher.contains("_ECDHE_") || cipher.contains("_DHE_") ||
+                        cipher.contains("_GCM_") || cipher.endsWith("_SHA256") || cipher.endsWith("_SHA384")
+                    ) {
+                        enabledCiphers.add(cipher)
+                    }
+                }
+                socket.enabledCipherSuites = supportedCiphers.filter { it in enabledCiphers }.toTypedArray()
             }
             return socket
         }
@@ -287,7 +329,7 @@ class RadioPlaybackService : Service() {
     private fun togglePlayback() {
         val current = player
         if (current == null) {
-            if (isActive && currentUrl.isNotBlank()) beginStream(currentUrl, null)
+            if (isActive && currentUrl.isNotBlank()) beginStream(currentUrl)
             return
         }
         if (!prepared) return

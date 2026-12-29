@@ -353,7 +353,7 @@ class MainActivity : Activity() {
                 } else -1
                 val indonesiaIndex = found.indexOfFirst { it.name.equals("Indonesia", ignoreCase = true) }
                 val defaultIndex = when {
-                    useSavedCountry -> savedCountryIndex
+                    useSavedCountry -> savedCountryIndex ?: -1
                     useSavedAll -> -1
                     detectedIndex >= 0 -> detectedIndex
                     else -> indonesiaIndex

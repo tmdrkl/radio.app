@@ -397,6 +397,7 @@ class RadioPlaybackService : Service() {
     private fun broadcastState() {
         sendBroadcast(Intent(ACTION_STATE).setPackage(packageName).apply {
             putExtra(EXTRA_NAME, stationName)
+            putExtra(EXTRA_URL, currentUrl)
             putExtra(EXTRA_LOCATION, stationLocation)
             putExtra("is_playing", isPlaying)
             putExtra("is_active", isActive)

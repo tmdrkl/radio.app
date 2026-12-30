@@ -44,6 +44,18 @@
             android:maxWidth="82dp"
             android:gravity="end"
             android:maxLines="2" />
+        <TextView
+            android:id="@+id/btn_menu"
+            android:layout_width="34dp"
+            android:layout_height="34dp"
+            android:layout_marginStart="8dp"
+            android:background="#30352A"
+            android:clickable="true"
+            android:focusable="false"
+            android:gravity="center"
+            android:text="≡"
+            android:textColor="#F4F3EC"
+            android:textSize="20sp" />
     </LinearLayout>
 
     <LinearLayout
@@ -55,7 +67,45 @@
         android:gravity="center_vertical"
         android:orientation="horizontal"
         android:paddingStart="12dp"
-        android:paddingEnd="8dp">
+        android:paddingEnd="8dp"
+        android:visibility="gone">
+        <TextView
+            android:id="@+id/tv_source"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:text="All countries"
+            android:textColor="#F4F3EC"
+            android:textSize="14sp"
+            android:maxLines="1"
+            android:ellipsize="end" />
+        <Button
+            android:id="@+id/btn_source"
+            android:layout_width="wrap_content"
+            android:layout_height="36dp"
+            android:minWidth="76dp"
+            android:backgroundTint="#30352A"
+            android:text="Source"
+            android:textAllCaps="false"
+            android:textColor="#F4F3EC" />
+        <Spinner
+            android:id="@+id/sp_country"
+            android:layout_width="0dp"
+            android:layout_height="0dp"
+            android:visibility="gone" />
+    </LinearLayout>
+
+    <LinearLayout
+        android:id="@+id/country_row"
+        android:layout_width="match_parent"
+        android:layout_height="44dp"
+        android:layout_marginTop="6dp"
+        android:background="#20231D"
+        android:gravity="center_vertical"
+        android:orientation="horizontal"
+        android:paddingStart="12dp"
+        android:paddingEnd="8dp"
+        android:visibility="gone">
         <EditText
             android:id="@+id/et_station"
             android:layout_width="0dp"
@@ -66,7 +116,6 @@
             android:imeOptions="actionSearch"
             android:inputType="text"
             android:nextFocusRight="@id/btn_play"
-            android:nextFocusDown="@id/sp_country"
             android:maxLines="1"
             android:textColor="#F4F3EC"
             android:textColorHint="#92958C"
@@ -76,36 +125,10 @@
             android:layout_width="76dp"
             android:layout_height="36dp"
             android:backgroundTint="#C5F36B"
+            android:focusable="false"
             android:text="Search"
             android:textAllCaps="false"
             android:textColor="#171A12" />
-    </LinearLayout>
-
-    <LinearLayout
-        android:id="@+id/country_row"
-        android:layout_width="match_parent"
-        android:layout_height="40dp"
-        android:layout_marginTop="6dp"
-        android:background="#20231D"
-        android:gravity="center_vertical"
-        android:orientation="horizontal"
-        android:paddingStart="12dp"
-        android:paddingEnd="8dp">
-        <TextView
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:text="Country"
-            android:textColor="#A9ADA2"
-            android:textSize="13sp" />
-        <Spinner
-            android:id="@+id/sp_country"
-            android:layout_width="0dp"
-            android:layout_height="match_parent"
-            android:layout_marginStart="8dp"
-            android:layout_weight="1"
-            android:background="@android:color/transparent"
-            android:nextFocusUp="@id/et_station"
-            android:theme="@android:style/Theme.Material" />
     </LinearLayout>
 
     <TextView
@@ -161,8 +184,11 @@
                 android:textColor="#F4F3EC"
                 android:textSize="15sp"
                 android:fontFamily="sans-serif-medium"
-                android:maxLines="1"
-                android:ellipsize="end" />
+                android:singleLine="true"
+                android:ellipsize="marquee"
+                android:marqueeRepeatLimit="marquee_forever"
+                android:scrollHorizontally="true"
+                android:focusable="false" />
             <TextView
                 android:id="@+id/tv_now_detail"
                 android:layout_width="match_parent"
@@ -171,14 +197,26 @@
                 android:text="Live radio"
                 android:textColor="#A9ADA2"
                 android:textSize="12sp"
-                android:maxLines="1"
-                android:ellipsize="end" />
+                android:singleLine="true"
+                android:ellipsize="marquee"
+                android:marqueeRepeatLimit="marquee_forever"
+                android:scrollHorizontally="true"
+                android:focusable="false" />
         </LinearLayout>
         <ImageButton
-            android:id="@+id/btn_toggle"
-            android:layout_width="52dp"
+            android:id="@+id/btn_favorite"
+            android:layout_width="40dp"
             android:layout_height="42dp"
-            android:layout_marginStart="8dp"
+            android:layout_marginStart="4dp"
+            android:background="@android:color/transparent"
+            android:padding="9dp"
+            android:scaleType="centerInside"
+            android:contentDescription="Favorite station" />
+        <ImageButton
+            android:id="@+id/btn_toggle"
+            android:layout_width="48dp"
+            android:layout_height="42dp"
+            android:layout_marginStart="4dp"
             android:background="#C5F36B"
             android:padding="10dp"
             android:scaleType="centerInside"

@@ -51,6 +51,9 @@ class MainActivity : Activity() {
         private const val COUNTRIES_TTL_MS = 86400000L // 24 hours
         private const val IP_LOCATION_TTL_MS = 86400000L // 24 hours
         private const val KEY_COUNTRIES = "countries"
+        private const val KEY_FAVORITES = "favorite_stations"
+        private const val KEY_RECENTS = "recent_stations"
+        private const val MAX_RECENTS = 20
         private const val PREFS_CACHE = "radio_cache"
         private const val PREF_SELECTED_COUNTRY = "selected_country_code" // "ALL" or ISO code; absent = auto-detect
     }
@@ -88,11 +91,18 @@ class MainActivity : Activity() {
     private lateinit var nowPlaying: TextView
     private lateinit var nowDetail: TextView
     private lateinit var toggleButton: ImageButton
+    private lateinit var favoriteButton: ImageButton
     private lateinit var countrySpinner: Spinner
+    private lateinit var sourceLabel: TextView
     private var countries: List<Country> = emptyList()
     private var currentCountry: String? = null
     private var selectedCountryCode: String? = null
     private var loadingCountries = true
+    private var showingFavorites = false
+    private var showingRecents = false
+    private var suppressSpinnerSelection = false
+    private var lastBrowseCountryCode: String? = null // null = All countries
+    private lateinit var gestureDetector: android.view.GestureDetector
     private var apiHosts = listOf(
         "https://de1.api.radio-browser.info",
         "https://fi1.api.radio-browser.info",
@@ -133,45 +143,53 @@ class MainActivity : Activity() {
         results = findViewById(R.id.station_results)
         nowPlaying = findViewById(R.id.tv_now_playing)
         nowDetail = findViewById(R.id.tv_now_detail)
+        nowPlaying.isSelected = true
+        nowDetail.isSelected = true
         toggleButton = findViewById(R.id.btn_toggle)
+        favoriteButton = findViewById(R.id.btn_favorite)
         setPlaybackIcon(false)
+        updateFavoriteIcon()
         countrySpinner = findViewById(R.id.sp_country)
-        val searchRow: View = findViewById(R.id.country_box)
-        val countryRow: View = findViewById(R.id.country_row)
+        sourceLabel = findViewById(R.id.tv_source)
+        val sourceButton = findViewById<Button>(R.id.btn_source)
+        val sourceRow: View = findViewById(R.id.country_box)
+        val searchRow: View = findViewById(R.id.country_row)
+        sourceRow.background = rounded(panel, 10)
         searchRow.background = rounded(panel, 10)
-        countryRow.background = rounded(panel, 10)
         searchField.onFocusChangeListener = View.OnFocusChangeListener { _, focused ->
             setOutline(searchRow, focused, panel, 10)
         }
-        countrySpinner.onFocusChangeListener = View.OnFocusChangeListener { _, focused ->
-            setOutline(countryRow, focused, panel, 10)
-        }
-        setFocusOutline(findViewById(R.id.btn_play), lime, 8)
+        setFocusOutline(sourceButton, Color.rgb(52, 56, 47), 8)
+        setFocusOutline(favoriteButton, Color.rgb(52, 56, 47), 8)
         setFocusOutline(toggleButton, lime, 8)
         setFocusOutline(findViewById(R.id.btn_stop), Color.rgb(52, 56, 47), 8)
         findViewById<ImageButton>(R.id.btn_stop).setImageDrawable(StopIcon(ink))
+        sourceButton.setOnClickListener { showSourcePicker() }
+        val menuButton: View = findViewById(R.id.btn_menu)
+        menuButton.setOnClickListener { toggleControls() }
+        findViewById<View>(R.id.tv_title).setOnClickListener { showAbout() }
+        gestureDetector = android.view.GestureDetector(this, object : android.view.GestureDetector.SimpleOnGestureListener() {
+            override fun onFling(
+                e1: android.view.MotionEvent?,
+                e2: android.view.MotionEvent,
+                velocityX: Float,
+                velocityY: Float
+            ): Boolean {
+                val start = e1 ?: return false
+                val dx = e2.x - start.x
+                val dy = e2.y - start.y
+                if (Math.abs(dx) > Math.abs(dy) * 1.5f && Math.abs(dx) > dp(80) && Math.abs(velocityX) > 200f) {
+                    cycleSource()
+                    return true
+                }
+                return false
+            }
+        })
         countrySpinner.adapter = countryAdapter(listOf("Loading countries…"))
         countrySpinner.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
             override fun onNothingSelected(parent: AdapterView<*>?) = Unit
             override fun onItemSelected(parent: AdapterView<*>?, view: View?, position: Int, id: Long) {
-                if (!loadingCountries && position >= 0) {
-                    if (position == 0) {
-                        saveSelectedCountry(null)
-                        if (currentCountry != "All countries") {
-                            currentCountry = "All countries"
-                            selectedCountryCode = null
-                            loadAllStations()
-                        }
-                    } else {
-                        val country = countries.getOrNull(position - 1) ?: return
-                        saveSelectedCountry(country.code)
-                        if (currentCountry != country.name) {
-                            currentCountry = country.name
-                            selectedCountryCode = country.code
-                            loadCountryStations(country)
-                        }
-                    }
-                }
+                if (!loadingCountries && !suppressSpinnerSelection && position >= 0) applySourceSelection(position)
             }
         }
         countrySpinner.setOnTouchListener { _, _ ->
@@ -186,6 +204,7 @@ class MainActivity : Activity() {
                 true
             } else false
         }
+        favoriteButton.setOnClickListener { toggleFavoriteCurrent() }
         toggleButton.setOnClickListener { togglePlayback() }
         findViewById<ImageButton>(R.id.btn_stop).setOnClickListener { stopPlayback() }
         loadCountries()
@@ -213,23 +232,39 @@ class MainActivity : Activity() {
         super.onStop()
     }
 
+    override fun dispatchTouchEvent(ev: android.view.MotionEvent): Boolean {
+        if (::gestureDetector.isInitialized) gestureDetector.onTouchEvent(ev)
+        return super.dispatchTouchEvent(ev)
+    }
+
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
         if (event.action == KeyEvent.ACTION_DOWN) {
+            val bottomFocused = bottomBarHasFocus()
             when (event.keyCode) {
                 KeyEvent.KEYCODE_STAR, KeyEvent.KEYCODE_NUMPAD_MULTIPLY -> { changeVolume(AudioManager.ADJUST_LOWER); return true }
                 KeyEvent.KEYCODE_POUND -> { changeVolume(AudioManager.ADJUST_RAISE); return true }
-                KeyEvent.KEYCODE_0, KeyEvent.KEYCODE_NUMPAD_0 -> { togglePlayback(); return true }
-                KeyEvent.KEYCODE_DPAD_LEFT -> {
-                    if (::searchField.isInitialized) {
-                        searchField.requestFocus()
-                        searchField.setSelection(searchField.text.length)
-                        return true
+                KeyEvent.KEYCODE_0, KeyEvent.KEYCODE_NUMPAD_0 -> {
+                    if (::toggleButton.isInitialized) toggleButton.requestFocus()
+                    return true
+                }
+                KeyEvent.KEYCODE_MENU -> { toggleControls(); return true }
+                KeyEvent.KEYCODE_DPAD_RIGHT -> {
+                    when {
+                        searchFieldIsFocused() -> Unit
+                        bottomFocused -> { stopPlayback(); return true }
+                        else -> { cycleSource(); return true }
                     }
                 }
-                KeyEvent.KEYCODE_DPAD_RIGHT -> {
-                    if (::countrySpinner.isInitialized) {
-                        countrySpinner.requestFocus()
-                        countrySpinner.performClick()
+                KeyEvent.KEYCODE_DPAD_LEFT -> {
+                    when {
+                        searchFieldIsFocused() -> Unit
+                        bottomFocused -> { toggleFavoriteCurrent(); return true }
+                        else -> { cycleSource(); return true }
+                    }
+                }
+                KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER -> {
+                    if (bottomFocused) {
+                        togglePlayback()
                         return true
                     }
                 }
@@ -285,6 +320,163 @@ class MainActivity : Activity() {
         keyHandler.postDelayed(t9Finalize, 1100)
     }
 
+    private fun searchFieldIsFocused(): Boolean = ::searchField.isInitialized && searchField.hasFocus()
+
+    private fun bottomBarHasFocus(): Boolean {
+        val stop = findViewById<View?>(R.id.btn_stop)
+        return (::favoriteButton.isInitialized && favoriteButton.hasFocus()) ||
+            (::toggleButton.isInitialized && toggleButton.hasFocus()) ||
+            (stop?.hasFocus() == true)
+    }
+
+    private fun applySourceSelection(position: Int) {
+        val wasSpecial = showingFavorites || showingRecents
+        when (position) {
+            0 -> {
+                saveSelectedCountry("FAV")
+                showingFavorites = true
+                showingRecents = false
+                currentCountry = "Favorites"
+                selectedCountryCode = null
+                showFavorites()
+            }
+            1 -> {
+                saveSelectedCountry("RECENT")
+                showingFavorites = false
+                showingRecents = true
+                currentCountry = "Recent"
+                selectedCountryCode = null
+                showRecents()
+            }
+            2 -> {
+                saveSelectedCountry(null)
+                lastBrowseCountryCode = null
+                saveLastBrowseCountry(null)
+                showingFavorites = false
+                showingRecents = false
+                currentCountry = "All countries"
+                selectedCountryCode = null
+                loadAllStations()
+            }
+            else -> {
+                val country = countries.getOrNull(position - 3) ?: return
+                val needsReload = wasSpecial || currentCountry != country.name || selectedCountryCode != country.code
+                saveSelectedCountry(country.code)
+                lastBrowseCountryCode = country.code
+                saveLastBrowseCountry(country.code)
+                showingFavorites = false
+                showingRecents = false
+                currentCountry = country.name
+                selectedCountryCode = country.code
+                if (needsReload) loadCountryStations(country)
+            }
+        }
+        updateSourceLabel()
+    }
+
+    private fun selectSourceFavorites() {
+        if (!::countrySpinner.isInitialized) return
+        suppressSpinnerSelection = true
+        if (countrySpinner.selectedItemPosition != 0) countrySpinner.setSelection(0, false)
+        suppressSpinnerSelection = false
+        applySourceSelection(0)
+    }
+
+    private fun selectSourceRecents() {
+        if (!::countrySpinner.isInitialized) return
+        suppressSpinnerSelection = true
+        if (countrySpinner.selectedItemPosition != 1) countrySpinner.setSelection(1, false)
+        suppressSpinnerSelection = false
+        applySourceSelection(1)
+    }
+
+    private fun selectSourceBrowse() {
+        if (!::countrySpinner.isInitialized) return
+        val targetIndex = lastBrowseCountryCode?.let { code ->
+            countries.indexOfFirst { it.code.equals(code, ignoreCase = true) }.takeIf { it >= 0 }?.plus(3)
+        } ?: 2
+        suppressSpinnerSelection = true
+        if (countrySpinner.selectedItemPosition != targetIndex) countrySpinner.setSelection(targetIndex, false)
+        suppressSpinnerSelection = false
+        applySourceSelection(targetIndex)
+    }
+
+    private fun updateSourceLabel() {
+        if (!::sourceLabel.isInitialized) return
+        sourceLabel.text = when {
+            showingFavorites -> "★ Favorites"
+            showingRecents -> "Recent"
+            selectedCountryCode == null -> "All countries"
+            else -> countries.firstOrNull { it.code == selectedCountryCode }?.name ?: currentCountry ?: "All countries"
+        }
+    }
+
+    private fun cycleSource() {
+        when {
+            showingFavorites -> selectSourceRecents()
+            showingRecents -> selectSourceBrowse()
+            else -> if (loadFavorites().isNotEmpty()) selectSourceFavorites() else selectSourceRecents()
+        }
+    }
+
+    private fun showAbout() {
+        val version = try {
+            packageManager.getPackageInfo(packageName, 0).versionName ?: "1.0.4"
+        } catch (_: Exception) {
+            "1.0.4"
+        }
+        android.app.AlertDialog.Builder(this)
+            .setTitle("Radio")
+            .setMessage("radio.app v$version\n\nA lightweight internet radio player for D-pad and keypad devices.\n\nStation data: Radio Browser (public domain)\nLicense: MIT\n\nhttps://github.com/tmdrkl/radio.app")
+            .setPositiveButton("OK", null)
+            .setNeutralButton("GitHub") { _, _ ->
+                try {
+                    startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse("https://github.com/tmdrkl/radio.app")))
+                } catch (_: Exception) { }
+            }
+            .show()
+    }
+
+    private fun toggleControls() {
+        val sourceRow = findViewById<View>(R.id.country_box)
+        val searchRow = findViewById<View>(R.id.country_row)
+        val show = sourceRow.visibility != View.VISIBLE
+        sourceRow.visibility = if (show) View.VISIBLE else View.GONE
+        searchRow.visibility = if (show) View.VISIBLE else View.GONE
+        if (show && ::searchField.isInitialized) {
+            searchField.requestFocus()
+            searchField.setSelection(searchField.text.length)
+        }
+    }
+
+    private fun showSourcePicker() {
+        if (!::countrySpinner.isInitialized) return
+        val items = mutableListOf<String>()
+        items.add("★ Favorites")
+        items.add("Recent")
+        items.add("All countries")
+        countries.forEach { items.add("${it.name} · ${it.stationCount} stations") }
+        val current = when {
+            showingFavorites -> 0
+            showingRecents -> 1
+            selectedCountryCode == null -> 2
+            else -> countries.indexOfFirst { it.code == selectedCountryCode }.let { if (it >= 0) it + 3 else 2 }
+        }
+        android.app.AlertDialog.Builder(this)
+            .setTitle("Select source")
+            .setSingleChoiceItems(items.toTypedArray(), current) { dialog, which ->
+                if (which in 0 until countrySpinner.count) {
+                    suppressSpinnerSelection = true
+                    if (countrySpinner.selectedItemPosition != which) countrySpinner.setSelection(which, false)
+                    suppressSpinnerSelection = false
+                    applySourceSelection(which)
+                }
+                dialog.dismiss()
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
     private fun changeVolume(direction: Int) {
         val audio = getSystemService(Context.AUDIO_SERVICE) as AudioManager
         audio.adjustStreamVolume(AudioManager.STREAM_MUSIC, direction, AudioManager.FLAG_SHOW_UI)
@@ -319,53 +511,163 @@ class MainActivity : Activity() {
                 }
             }
             val savedSelection = readSavedCountrySelection()
-            val savedCountryIndex = if (found != null && savedSelection != null && savedSelection != "ALL") {
-                found.indexOfFirst { it.code.equals(savedSelection, ignoreCase = true) }
-            } else null
+            val useSavedFavorites = savedSelection == "FAV"
+            val useSavedRecents = savedSelection == "RECENT"
             val useSavedAll = savedSelection == "ALL"
-            val useSavedCountry = savedCountryIndex != null && savedCountryIndex >= 0
-            val needsDefault = found != null && !useSavedAll && !useSavedCountry
-            var detectedLocation: IpLocation? = null
-            if (needsDefault) {
-                detectedLocation = readCachedIpLocation()
-                if (detectedLocation == null) {
-                    detectedLocation = detectIpLocation()
-                    detectedLocation?.let { saveIpLocation(it) }
-                }
+            val savedCountryCode = if (savedSelection != null && !useSavedFavorites && !useSavedRecents && !useSavedAll) savedSelection else null
+            val storedLastBrowse = readLastBrowseCountry()
+            lastBrowseCountryCode = when {
+                savedCountryCode != null -> savedCountryCode
+                useSavedAll -> null
+                else -> storedLastBrowse
             }
+            var detectedLocation: IpLocation? = readCachedIpLocation()
+            if (detectedLocation == null && found != null) {
+                detectedLocation = detectIpLocation()
+                detectedLocation?.let { saveIpLocation(it) }
+            }
+            val sortedFound = found?.let { sortCountriesByProximity(it, detectedLocation) }
+            val savedCountryIndex = if (sortedFound != null && savedCountryCode != null) {
+                sortedFound.indexOfFirst { it.code.equals(savedCountryCode, ignoreCase = true) }
+            } else null
+            val useSavedCountry = savedCountryIndex != null && savedCountryIndex >= 0
+            val needsDefault = sortedFound != null && !useSavedFavorites && !useSavedRecents && !useSavedAll && !useSavedCountry
             runOnUiThread {
                 if (isFinishing || isDestroyed) return@runOnUiThread
-                if (found == null) {
+                if (sortedFound == null) {
                     loadingCountries = false
-                    countrySpinner.adapter = countryAdapter(listOf("Directory error · tap to retry"))
-                    status.text = "DIRECTORY ERROR · ${lastApiError.take(34)}"
+                    countrySpinner.adapter = countryAdapter(listOf("★ Favorites", "Recent", "Directory error · tap to retry"))
+                    when {
+                        useSavedFavorites -> {
+                            showingFavorites = true
+                            showingRecents = false
+                            currentCountry = "Favorites"
+                            selectedCountryCode = null
+                            countrySpinner.setSelection(0, false)
+                            showFavorites()
+                        }
+                        useSavedRecents -> {
+                            showingFavorites = false
+                            showingRecents = true
+                            currentCountry = "Recent"
+                            selectedCountryCode = null
+                            countrySpinner.setSelection(1, false)
+                            showRecents()
+                        }
+                        else -> {
+                            status.text = "DIRECTORY ERROR · ${lastApiError.take(34)}"
+                        }
+                    }
+                    updateSourceLabel()
                     return@runOnUiThread
                 }
-                countries = found
+                countries = sortedFound
                 loadingCountries = true
-                countrySpinner.adapter = countryAdapter(listOf("All countries") + found.map { "${it.name} · ${it.stationCount} stations" })
+                countrySpinner.adapter = countryAdapter(listOf("★ Favorites", "Recent", "All countries") + sortedFound.map { "${it.name} · ${it.stationCount} stations" })
                 val detectedIndex = if (needsDefault) {
                     detectedLocation?.let { location ->
-                        found.indexOfFirst { it.code.equals(location.code, ignoreCase = true) }
+                        sortedFound.indexOfFirst { it.code.equals(location.code, ignoreCase = true) }
                             .takeIf { it >= 0 }
-                            ?: found.indexOfFirst { location.name.isNotBlank() && it.name.equals(location.name, ignoreCase = true) }
+                            ?: sortedFound.indexOfFirst { location.name.isNotBlank() && it.name.equals(location.name, ignoreCase = true) }
                     } ?: -1
                 } else -1
-                val indonesiaIndex = found.indexOfFirst { it.name.equals("Indonesia", ignoreCase = true) }
+                val indonesiaIndex = sortedFound.indexOfFirst { it.name.equals("Indonesia", ignoreCase = true) }
                 val defaultIndex = when {
                     useSavedCountry -> savedCountryIndex ?: -1
-                    useSavedAll -> -1
+                    useSavedFavorites || useSavedRecents || useSavedAll -> -1
                     detectedIndex >= 0 -> detectedIndex
                     else -> indonesiaIndex
                 }
-                val defaultCountry = found.getOrNull(defaultIndex)
-                currentCountry = defaultCountry?.name ?: "All countries"
-                selectedCountryCode = defaultCountry?.code
-                countrySpinner.setSelection(if (defaultIndex >= 0) defaultIndex + 1 else 0, false)
-                loadingCountries = false
-                if (defaultCountry != null) loadCountryStations(defaultCountry) else loadAllStations()
+                val defaultCountry = sortedFound.getOrNull(defaultIndex)
+                when {
+                    useSavedFavorites -> {
+                        showingFavorites = true
+                        showingRecents = false
+                        currentCountry = "Favorites"
+                        selectedCountryCode = null
+                        countrySpinner.setSelection(0, false)
+                        loadingCountries = false
+                        showFavorites()
+                    }
+                    useSavedRecents -> {
+                        showingFavorites = false
+                        showingRecents = true
+                        currentCountry = "Recent"
+                        selectedCountryCode = null
+                        countrySpinner.setSelection(1, false)
+                        loadingCountries = false
+                        showRecents()
+                    }
+                    defaultCountry != null -> {
+                        showingFavorites = false
+                        showingRecents = false
+                        currentCountry = defaultCountry.name
+                        selectedCountryCode = defaultCountry.code
+                        lastBrowseCountryCode = defaultCountry.code
+                        saveLastBrowseCountry(defaultCountry.code)
+                        countrySpinner.setSelection(defaultIndex + 3, false)
+                        loadingCountries = false
+                        loadCountryStations(defaultCountry)
+                    }
+                    else -> {
+                        showingFavorites = false
+                        showingRecents = false
+                        currentCountry = "All countries"
+                        selectedCountryCode = null
+                        lastBrowseCountryCode = null
+                        saveLastBrowseCountry(null)
+                        countrySpinner.setSelection(2, false)
+                        loadingCountries = false
+                        loadAllStations()
+                    }
+                }
+                updateSourceLabel()
             }
         }
+    }
+
+    private val countryCentroids: Map<String, Pair<Double, Double>> by lazy { loadCountryCentroids() }
+
+    private fun loadCountryCentroids(): Map<String, Pair<Double, Double>> {
+        return try {
+            resources.openRawResource(R.raw.country_centroids).bufferedReader().useLines { lines ->
+                lines.drop(1).mapNotNull { line ->
+                    val parts = line.split(",")
+                    if (parts.size < 3) return@mapNotNull null
+                    val code = parts[0].trim().uppercase()
+                    val lat = parts[1].trim().toDoubleOrNull() ?: return@mapNotNull null
+                    val lon = parts[2].trim().toDoubleOrNull() ?: return@mapNotNull null
+                    if (code.length == 2) code to (lat to lon) else null
+                }.toMap()
+            }
+        } catch (_: Exception) {
+            emptyMap()
+        }
+    }
+
+    private fun distanceKm(lat1: Double, lon1: Double, lat2: Double, lon2: Double): Double {
+        val r = 6371.0
+        val dLat = Math.toRadians(lat2 - lat1)
+        val dLon = Math.toRadians(lon2 - lon1)
+        val a = Math.sin(dLat / 2) * Math.sin(dLat / 2) +
+            Math.cos(Math.toRadians(lat1)) * Math.cos(Math.toRadians(lat2)) *
+            Math.sin(dLon / 2) * Math.sin(dLon / 2)
+        return 2 * r * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a))
+    }
+
+    private fun sortCountriesByProximity(countries: List<Country>, location: IpLocation?): List<Country> {
+        if (location == null) return countries.sortedByDescending { it.stationCount }
+        val target = (location.lat?.let { lat -> location.lon?.let { lon -> lat to lon } })
+            ?: countryCentroids[location.code.uppercase()]
+        val detectedCode = location.code.uppercase()
+        return countries.sortedWith(
+            compareBy<Country> { if (it.code.uppercase() == detectedCode) 0 else 1 }
+                .thenBy { country ->
+                    val c = countryCentroids[country.code.uppercase()]
+                    if (target != null && c != null) distanceKm(target.first, target.second, c.first, c.second) else Double.MAX_VALUE
+                }
+                .thenByDescending { it.stationCount }
+        )
     }
 
     private fun detectIpLocation(): IpLocation? {
@@ -400,7 +702,13 @@ class MainActivity : Activity() {
             val name = listOf("country_name", "country")
                 .firstNotNullOfOrNull { field -> json.optString(field).trim().takeIf { it.isNotEmpty() } }
                 .orEmpty()
-            IpLocation(code, name)
+            val lat = listOf("latitude", "lat").firstNotNullOfOrNull { field ->
+                if (json.has(field)) json.optDouble(field).takeIf { !it.isNaN() } else null
+            }
+            val lon = listOf("longitude", "lon", "lng").firstNotNullOfOrNull { field ->
+                if (json.has(field)) json.optDouble(field).takeIf { !it.isNaN() } else null
+            }
+            IpLocation(code, name, lat, lon)
         } catch (_: Exception) { null }
     }
 
@@ -463,15 +771,19 @@ class MainActivity : Activity() {
         val code = prefs.getString("ip_country_code", null)?.trim().orEmpty()
         val savedAt = prefs.getLong("ip_country_at", 0L)
         if (code.length != 2 || savedAt <= 0L || System.currentTimeMillis() - savedAt !in 0..IP_LOCATION_TTL_MS) return null
-        return IpLocation(code.uppercase(), prefs.getString("ip_country_name", "").orEmpty())
+        val lat = prefs.getString("ip_country_lat", null)?.toDoubleOrNull()
+        val lon = prefs.getString("ip_country_lon", null)?.toDoubleOrNull()
+        return IpLocation(code.uppercase(), prefs.getString("ip_country_name", "").orEmpty(), lat, lon)
     }
 
     private fun saveIpLocation(location: IpLocation) {
-        getSharedPreferences(PREFS_CACHE, Context.MODE_PRIVATE).edit()
+        val editor = getSharedPreferences(PREFS_CACHE, Context.MODE_PRIVATE).edit()
             .putString("ip_country_code", location.code)
             .putString("ip_country_name", location.name)
             .putLong("ip_country_at", System.currentTimeMillis())
-            .apply()
+        if (location.lat != null) editor.putString("ip_country_lat", location.lat.toString()) else editor.remove("ip_country_lat")
+        if (location.lon != null) editor.putString("ip_country_lon", location.lon.toString()) else editor.remove("ip_country_lon")
+        editor.apply()
     }
 
     private fun saveSelectedCountry(countryCode: String?) {
@@ -483,6 +795,18 @@ class MainActivity : Activity() {
 
     private fun readSavedCountrySelection(): String? =
         getSharedPreferences(PREFS_CACHE, Context.MODE_PRIVATE).getString(PREF_SELECTED_COUNTRY, null)
+
+    private fun saveLastBrowseCountry(code: String?) {
+        val value = code?.trim()?.uppercase()?.takeIf { it.isNotEmpty() } ?: "ALL"
+        getSharedPreferences(PREFS_CACHE, Context.MODE_PRIVATE).edit()
+            .putString("last_browse_country_code", value)
+            .apply()
+    }
+
+    private fun readLastBrowseCountry(): String? {
+        val value = getSharedPreferences(PREFS_CACHE, Context.MODE_PRIVATE).getString("last_browse_country_code", null)
+        return if (value == null || value == "ALL") null else value
+    }
 
     private fun loadCountryStations(country: Country, forceRefresh: Boolean = false) {
         loadStationList(
@@ -523,7 +847,8 @@ class MainActivity : Activity() {
                 status.text = emptyText
             } else {
                 status.text = successText(stations.size)
-                stations.forEachIndexed { index, station -> addStationRow(station, index) }
+                val favs = favoriteUrls()
+                stations.forEachIndexed { index, station -> addStationRow(station, index, favs.contains(station.streamUrl)) }
             }
         }
 
@@ -649,6 +974,14 @@ class MainActivity : Activity() {
             searchField.error = null
             (getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager)
                 .hideSoftInputFromWindow(searchField.windowToken, 0)
+            if (showingFavorites) {
+                showFavorites()
+                return
+            }
+            if (showingRecents) {
+                showRecents()
+                return
+            }
             val selectedCountry = countries.firstOrNull { it.code == selectedCountryCode }
             if (selectedCountry != null) {
                 currentCountry = selectedCountry.name
@@ -662,6 +995,37 @@ class MainActivity : Activity() {
         }
         (getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager)
             .hideSoftInputFromWindow(searchField.windowToken, 0)
+        if (showingFavorites) {
+            val matches = loadFavorites().filter {
+                it.name.contains(query, ignoreCase = true) ||
+                    it.location.contains(query, ignoreCase = true) ||
+                    it.tags.contains(query, ignoreCase = true)
+            }
+            results.removeAllViews()
+            if (matches.isEmpty()) {
+                status.text = "NO FAVORITES MATCH \"${query.uppercase()}\""
+            } else {
+                status.text = "${matches.size} FAVORITES FOUND"
+                matches.forEachIndexed { index, station -> addStationRow(station, index, true) }
+            }
+            return
+        }
+        if (showingRecents) {
+            val matches = loadRecents().filter {
+                it.name.contains(query, ignoreCase = true) ||
+                    it.location.contains(query, ignoreCase = true) ||
+                    it.tags.contains(query, ignoreCase = true)
+            }
+            results.removeAllViews()
+            if (matches.isEmpty()) {
+                status.text = "NO RECENT STATIONS MATCH \"${query.uppercase()}\""
+            } else {
+                status.text = "${matches.size} RECENT STATIONS FOUND"
+                val favs = favoriteUrls()
+                matches.forEachIndexed { index, station -> addStationRow(station, index, favs.contains(station.streamUrl)) }
+            }
+            return
+        }
         results.removeAllViews()
         val countryCode = selectedCountryCode
         val countryAtSearch = currentCountry
@@ -697,7 +1061,8 @@ class MainActivity : Activity() {
                     status.text = "NO STATIONS FOUND"
                 } else {
                     status.text = "${stations.size} STATIONS FOUND · TAP TO LISTEN"
-                    stations.forEachIndexed { index, station -> addStationRow(station, index) }
+                    val favs = favoriteUrls()
+                    stations.forEachIndexed { index, station -> addStationRow(station, index, favs.contains(station.streamUrl)) }
                 }
             }
         }
@@ -739,7 +1104,7 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun addStationRow(station: Station, index: Int) {
+    private fun addStationRow(station: Station, index: Int, favorite: Boolean) {
         val isSelected = currentStation?.streamUrl == station.streamUrl
         val baseColor = if (isSelected) Color.rgb(46, 52, 38) else panel
         val row = LinearLayout(this).apply {
@@ -754,8 +1119,7 @@ class MainActivity : Activity() {
         setFocusOutline(row, baseColor, 14)
         if (index == 0) {
             row.id = View.generateViewId()
-            row.nextFocusUpId = R.id.sp_country
-            countrySpinner.nextFocusDownId = row.id
+            row.nextFocusUpId = R.id.et_station
         }
         val number = TextView(this).apply {
             text = String.format("%02d", index + 1)
@@ -783,14 +1147,187 @@ class MainActivity : Activity() {
         copy.addView(subtitle, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(3) })
         row.addView(number, LinearLayout.LayoutParams(dp(36), -2))
         row.addView(copy, LinearLayout.LayoutParams(0, -2, 1f))
-        row.addView(TextView(this).apply { text = "›"; textSize = 26f; setTextColor(muted) })
+        row.addView(TextView(this).apply {
+            text = if (favorite) "★" else "›"
+            textSize = if (favorite) 18f else 26f
+            setTextColor(if (favorite) lime else muted)
+        })
         results.addView(row, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(8) })
         row.setOnClickListener { playStation(station) }
+        row.setOnLongClickListener {
+            toggleFavoriteStation(station)
+            true
+        }
+    }
+
+    private fun favoriteUrls(): Set<String> = loadFavorites().map { it.streamUrl }.toSet()
+
+    private fun loadFavorites(): MutableList<Station> {
+        val raw = getSharedPreferences(PREFS_CACHE, Context.MODE_PRIVATE).getString(KEY_FAVORITES, null)
+            ?: return mutableListOf()
+        return try {
+            val array = JSONArray(raw)
+            val list = mutableListOf<Station>()
+            for (i in 0 until array.length()) {
+                val item = array.optJSONObject(i) ?: continue
+                val name = item.optString("name").trim()
+                val stream = item.optString("url").trim()
+                if (name.isNotEmpty() && stream.isNotEmpty()) {
+                    list.add(
+                        Station(
+                            name,
+                            stream,
+                            item.optString("fallback").takeIf { it.isNotBlank() },
+                            item.optString("location"),
+                            item.optString("tags")
+                        )
+                    )
+                }
+            }
+            list
+        } catch (_: Exception) {
+            mutableListOf()
+        }
+    }
+
+    private fun saveFavorites(list: List<Station>) {
+        val array = JSONArray()
+        list.forEach { station ->
+            array.put(JSONObject().apply {
+                put("name", station.name)
+                put("url", station.streamUrl)
+                put("fallback", station.fallbackUrl ?: "")
+                put("location", station.location)
+                put("tags", station.tags)
+            })
+        }
+        getSharedPreferences(PREFS_CACHE, Context.MODE_PRIVATE).edit()
+            .putString(KEY_FAVORITES, array.toString())
+            .apply()
+    }
+
+    private fun isFavorite(station: Station?): Boolean {
+        val current = station ?: return false
+        return loadFavorites().any { it.streamUrl == current.streamUrl }
+    }
+
+    private fun toggleFavoriteStation(station: Station) {
+        val favorites = loadFavorites()
+        val existingIndex = favorites.indexOfFirst { it.streamUrl == station.streamUrl }
+        if (existingIndex >= 0) {
+            favorites.removeAt(existingIndex)
+            saveFavorites(favorites)
+            Toast.makeText(this, "Removed from favorites", Toast.LENGTH_SHORT).show()
+        } else {
+            favorites.add(0, station)
+            saveFavorites(favorites)
+            Toast.makeText(this, "Saved to favorites", Toast.LENGTH_SHORT).show()
+        }
+        updateFavoriteIcon()
+        refreshRowSelection()
+        if (showingFavorites) showFavorites()
+        if (showingRecents) showRecents()
+    }
+
+    private fun toggleFavoriteCurrent() {
+        val station = currentStation ?: run {
+            Toast.makeText(this, "Play a station first", Toast.LENGTH_SHORT).show()
+            return
+        }
+        toggleFavoriteStation(station)
+    }
+
+    private fun updateFavoriteIcon() {
+        if (!::favoriteButton.isInitialized) return
+        val favorite = isFavorite(currentStation)
+        favoriteButton.setImageDrawable(StarIcon(favorite, if (favorite) lime else muted))
+        favoriteButton.contentDescription = if (favorite) "Remove from favorites" else "Add to favorites"
+        favoriteButton.alpha = if (currentStation == null) 0.45f else 1f
+    }
+
+    private fun showFavorites() {
+        results.removeAllViews()
+        val favorites = loadFavorites()
+        if (favorites.isEmpty()) {
+            status.text = "NO FAVORITES YET · TAP ★ TO SAVE A STATION"
+        } else {
+            status.text = "${favorites.size} FAVORITE STATIONS"
+            favorites.forEachIndexed { index, station -> addStationRow(station, index, true) }
+        }
+    }
+
+    private fun loadRecents(): MutableList<Station> {
+        val raw = getSharedPreferences(PREFS_CACHE, Context.MODE_PRIVATE).getString(KEY_RECENTS, null)
+            ?: return mutableListOf()
+        return try {
+            val array = JSONArray(raw)
+            val list = mutableListOf<Station>()
+            for (i in 0 until array.length()) {
+                val item = array.optJSONObject(i) ?: continue
+                val name = item.optString("name").trim()
+                val stream = item.optString("url").trim()
+                if (name.isNotEmpty() && stream.isNotEmpty()) {
+                    list.add(
+                        Station(
+                            name,
+                            stream,
+                            item.optString("fallback").takeIf { it.isNotBlank() },
+                            item.optString("location"),
+                            item.optString("tags")
+                        )
+                    )
+                }
+            }
+            list
+        } catch (_: Exception) {
+            mutableListOf()
+        }
+    }
+
+    private fun saveRecents(list: List<Station>) {
+        val array = JSONArray()
+        list.forEach { station ->
+            array.put(JSONObject().apply {
+                put("name", station.name)
+                put("url", station.streamUrl)
+                put("fallback", station.fallbackUrl ?: "")
+                put("location", station.location)
+                put("tags", station.tags)
+            })
+        }
+        getSharedPreferences(PREFS_CACHE, Context.MODE_PRIVATE).edit()
+            .putString(KEY_RECENTS, array.toString())
+            .apply()
+    }
+
+    private fun addRecent(station: Station) {
+        val recents = loadRecents()
+        recents.removeAll { it.streamUrl == station.streamUrl }
+        recents.add(0, station)
+        if (recents.size > MAX_RECENTS) {
+            saveRecents(recents.take(MAX_RECENTS))
+        } else {
+            saveRecents(recents)
+        }
+    }
+
+    private fun showRecents() {
+        results.removeAllViews()
+        val recents = loadRecents()
+        if (recents.isEmpty()) {
+            status.text = "NO RECENT STATIONS YET"
+        } else {
+            status.text = "${recents.size} RECENT STATIONS"
+            val favs = favoriteUrls()
+            recents.forEachIndexed { index, station -> addStationRow(station, index, favs.contains(station.streamUrl)) }
+        }
     }
 
     private fun playStation(station: Station) {
         currentStation = station
         refreshRowSelection()
+        updateFavoriteIcon()
+        addRecent(station)
         nowPlaying.text = station.name
         nowDetail.text = station.location.ifBlank { "Connecting to live stream…" }
         status.text = "CONNECTING TO STATION…"
@@ -813,6 +1350,7 @@ class MainActivity : Activity() {
         startService(Intent(this, RadioPlaybackService::class.java).setAction(RadioPlaybackService.ACTION_STOP))
         currentStation = null
         refreshRowSelection()
+        updateFavoriteIcon()
         setPlaybackIcon(false)
         nowPlaying.text = "Choose a station"
         nowDetail.text = "Live radio"
@@ -828,15 +1366,22 @@ class MainActivity : Activity() {
         val playing = intent.getBooleanExtra("is_playing", false)
         val name = intent.getStringExtra(RadioPlaybackService.EXTRA_NAME)?.takeIf { it.isNotBlank() } ?: "Choose a station"
         val location = intent.getStringExtra(RadioPlaybackService.EXTRA_LOCATION)?.takeIf { it.isNotBlank() } ?: "Live radio"
+        val streamUrl = intent.getStringExtra(RadioPlaybackService.EXTRA_URL)?.takeIf { it.isNotBlank() }
         val playbackStatus = intent.getStringExtra("playback_status")?.takeIf { it.isNotBlank() } ?: "READY"
         if (active) {
+            if (streamUrl != null && currentStation?.streamUrl != streamUrl) {
+                currentStation = Station(name, streamUrl, null, location, "")
+            }
             nowPlaying.text = name
             nowDetail.text = location
             status.text = if (playbackStatus == "ON AIR") "ON AIR · ${name.uppercase()}" else "${playbackStatus.uppercase()} · ${name.uppercase()}"
             setPlaybackIcon(playing)
+            refreshRowSelection()
+            updateFavoriteIcon()
         } else {
             currentStation = null
             refreshRowSelection()
+            updateFavoriteIcon()
             nowPlaying.text = "Choose a station"
             nowDetail.text = "Live radio"
             status.text = "READY TO TUNE IN"
@@ -902,6 +1447,46 @@ class MainActivity : Activity() {
         override fun getIntrinsicHeight(): Int = 24
     }
 
+    private class StarIcon(private val filled: Boolean, color: Int) : Drawable() {
+        private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            this.color = color
+            style = if (filled) Paint.Style.FILL_AND_STROKE else Paint.Style.STROKE
+            strokeWidth = 1.4f
+            strokeJoin = Paint.Join.ROUND
+            strokeCap = Paint.Cap.ROUND
+        }
+
+        override fun draw(canvas: Canvas) {
+            val b = bounds
+            if (b.width() <= 0 || b.height() <= 0) return
+            canvas.save()
+            canvas.translate(b.left.toFloat(), b.top.toFloat())
+            canvas.scale(b.width() / 24f, b.height() / 24f)
+            val path = Path().apply {
+                moveTo(12f, 3.2f)
+                lineTo(14.9f, 8.7f)
+                lineTo(21f, 9.4f)
+                lineTo(16.5f, 13.8f)
+                lineTo(17.8f, 19.8f)
+                lineTo(12f, 16.3f)
+                lineTo(6.2f, 19.8f)
+                lineTo(7.5f, 13.8f)
+                lineTo(3f, 9.4f)
+                lineTo(9.1f, 8.7f)
+                close()
+            }
+            canvas.drawPath(path, paint)
+            canvas.restore()
+        }
+
+        override fun setAlpha(alpha: Int) { paint.alpha = alpha; invalidateSelf() }
+        override fun setColorFilter(colorFilter: ColorFilter?) { paint.colorFilter = colorFilter; invalidateSelf() }
+        @Deprecated("Deprecated in Android graphics API")
+        override fun getOpacity(): Int = PixelFormat.TRANSLUCENT
+        override fun getIntrinsicWidth(): Int = 24
+        override fun getIntrinsicHeight(): Int = 24
+    }
+
     private fun rounded(color: Int, radius: Int) = GradientDrawable().apply {
         setColor(color)
         cornerRadius = dp(radius).toFloat()
@@ -930,6 +1515,21 @@ class MainActivity : Activity() {
         return resources.getDimensionPixelSize(heightRes)
     }
 
+    override fun onBackPressed() {
+        val sourceRow = findViewById<View>(R.id.country_box)
+        val searchRow = findViewById<View>(R.id.country_row)
+        if (sourceRow.visibility == View.VISIBLE || searchRow.visibility == View.VISIBLE) {
+            if (::searchField.isInitialized) {
+                (getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager)
+                    .hideSoftInputFromWindow(searchField.windowToken, 0)
+            }
+            sourceRow.visibility = View.GONE
+            searchRow.visibility = View.GONE
+            return
+        }
+        super.onBackPressed()
+    }
+
     override fun onDestroy() {
         keyHandler.removeCallbacks(t9Finalize)
         worker.shutdownNow()
@@ -938,5 +1538,5 @@ class MainActivity : Activity() {
 
     private data class Station(val name: String, val streamUrl: String, val fallbackUrl: String?, val location: String, val tags: String)
     private data class Country(val name: String, val code: String, val stationCount: Int)
-    private data class IpLocation(val code: String, val name: String)
+    private data class IpLocation(val code: String, val name: String, val lat: Double? = null, val lon: Double? = null)
 }

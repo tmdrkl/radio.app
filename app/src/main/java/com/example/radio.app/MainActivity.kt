@@ -1368,12 +1368,13 @@ class MainActivity : Activity() {
         val location = intent.getStringExtra(RadioPlaybackService.EXTRA_LOCATION)?.takeIf { it.isNotBlank() } ?: "Live radio"
         val streamUrl = intent.getStringExtra(RadioPlaybackService.EXTRA_URL)?.takeIf { it.isNotBlank() }
         val playbackStatus = intent.getStringExtra("playback_status")?.takeIf { it.isNotBlank() } ?: "READY"
+        val nowPlayingMeta = intent.getStringExtra(RadioPlaybackService.EXTRA_METADATA)?.takeIf { it.isNotBlank() }
         if (active) {
             if (streamUrl != null && currentStation?.streamUrl != streamUrl) {
                 currentStation = Station(name, streamUrl, null, location, "")
             }
             nowPlaying.text = name
-            nowDetail.text = location
+            nowDetail.text = nowPlayingMeta ?: location
             status.text = if (playbackStatus == "ON AIR") "ON AIR · ${name.uppercase()}" else "${playbackStatus.uppercase()} · ${name.uppercase()}"
             setPlaybackIcon(playing)
             refreshRowSelection()

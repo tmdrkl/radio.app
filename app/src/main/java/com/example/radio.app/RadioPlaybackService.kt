@@ -30,6 +30,8 @@ import com.google.android.exoplayer2.ExoPlayer
 import com.google.android.exoplayer2.MediaItem
 import com.google.android.exoplayer2.PlaybackException
 import com.google.android.exoplayer2.Player
+import com.google.android.exoplayer2.metadata.Metadata
+import com.google.android.exoplayer2.metadata.icy.IcyInfo
 
 class RadioPlaybackService : Service() {
     companion object {
@@ -42,6 +44,7 @@ class RadioPlaybackService : Service() {
         const val EXTRA_URL = "station_url"
         const val EXTRA_FALLBACK = "station_fallback"
         const val EXTRA_LOCATION = "station_location"
+        const val EXTRA_METADATA = "now_playing_meta"
         private const val CHANNEL_ID = "radio_playback"
         private const val NOTIFICATION_ID = 41
     }
@@ -91,6 +94,8 @@ class RadioPlaybackService : Service() {
         private set
     var stationLocation: String = "Live radio"
         private set
+    var nowPlayingMeta: String = ""
+        private set
     var playbackStatus: String = "READY"
         private set
     var isPlaying: Boolean = false
@@ -120,6 +125,7 @@ class RadioPlaybackService : Service() {
                 stationName = intent.getStringExtra(EXTRA_NAME) ?: "Radio station"
                 stationLocation = intent.getStringExtra(EXTRA_LOCATION).orEmpty().ifBlank { "Live radio" }
                 fallbackUrl = intent.getStringExtra(EXTRA_FALLBACK)
+                nowPlayingMeta = ""
                 isActive = true
                 isPlaying = false
                 playbackStatus = "Connecting…"
@@ -140,6 +146,7 @@ class RadioPlaybackService : Service() {
         currentUrl = url
         isPlaying = false
         pausedByFocusLoss = false
+        nowPlayingMeta = ""
         playbackStatus = statusText
         publishState()
         if (url.isBlank()) {
@@ -179,6 +186,16 @@ class RadioPlaybackService : Service() {
                     if (playing) playbackStatus = "ON AIR"
                     else if (prepared && playbackStatus == "ON AIR") playbackStatus = "Paused"
                     publishState()
+                }
+
+                override fun onMetadata(metadata: Metadata) {
+                    if (player !== next) return
+                    val title = extractMetadataTitle(metadata)
+                    val normalized = if (title.equals(stationName, ignoreCase = true)) "" else title
+                    if (normalized != nowPlayingMeta) {
+                        nowPlayingMeta = normalized
+                        publishState()
+                    }
                 }
 
                 override fun onPlayerError(error: PlaybackException) {
@@ -364,6 +381,7 @@ class RadioPlaybackService : Service() {
         fallbackUrl = null
         stationName = "Choose a station"
         stationLocation = "Live radio"
+        nowPlayingMeta = ""
         currentUrl = ""
         playbackStatus = "READY"
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
@@ -384,6 +402,17 @@ class RadioPlaybackService : Service() {
         prepared = false
     }
 
+    private fun extractMetadataTitle(metadata: Metadata): String {
+        for (i in 0 until metadata.length()) {
+            val entry = metadata[i]
+            if (entry is IcyInfo) {
+                val title = entry.title?.trim().orEmpty()
+                if (title.isNotBlank() && title != "-") return title
+            }
+        }
+        return ""
+    }
+
     fun sendCurrentState() = broadcastState()
 
     private fun publishState() {
@@ -399,6 +428,7 @@ class RadioPlaybackService : Service() {
             putExtra(EXTRA_NAME, stationName)
             putExtra(EXTRA_URL, currentUrl)
             putExtra(EXTRA_LOCATION, stationLocation)
+            putExtra(EXTRA_METADATA, nowPlayingMeta)
             putExtra("is_playing", isPlaying)
             putExtra("is_active", isActive)
             putExtra("playback_status", playbackStatus)
@@ -421,16 +451,21 @@ class RadioPlaybackService : Service() {
             @Suppress("DEPRECATION")
             Notification.Builder(this)
         }
+        val meta = nowPlayingMeta.takeIf { it.isNotBlank() }
+        val contentText = meta ?: playbackStatus
         val toggleIcon = if (isPlaying) android.R.drawable.ic_media_pause else android.R.drawable.ic_media_play
         val notificationBuilder = builder
             .setSmallIcon(android.R.drawable.ic_media_play)
             .setContentTitle(stationName)
-            .setContentText(playbackStatus)
+            .setContentText(contentText)
             .setContentIntent(openIntent)
             .setOnlyAlertOnce(true)
             .setOngoing(isActive)
             .addAction(toggleIcon, if (isPlaying) "Pause" else "Play", toggleIntent)
             .addAction(android.R.drawable.ic_menu_close_clear_cancel, "Stop", stopIntent)
+        if (meta != null) {
+            notificationBuilder.setSubText(playbackStatus)
+        }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
             notificationBuilder
                 .setCategory(Notification.CATEGORY_TRANSPORT)

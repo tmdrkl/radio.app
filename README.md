@@ -34,6 +34,8 @@ by country, search by name, and listen in the background — no account required
 - Playback in a foreground service with notification controls, so audio
   keeps playing when the app is in the background. Playback pauses when
   headphones are unplugged.
+- Now-playing metadata: shows the current track/title from the stream
+  (ICY metadata) in the player and notification when available.
 - Reliable streams: ExoPlayer with HLS support, automatic fallback to a
   station's alternate URL, and an HTTPS→HTTP retry when a certificate
   can't be validated (common on old Android versions).
@@ -71,15 +73,17 @@ notification offers the same Play/Pause and Stop actions.
 
 ## Build
 
-Requirements: JDK 17, Android SDK Platform 35 and Build-Tools 35.0.0, and a
-system Gradle (8.x; there is no Gradle wrapper in this repo). Or simply open
-the project in Android Studio.
+Requirements: JDK 17, Android SDK Platform 35 and Build-Tools 35.0.0. Or
+simply open the project in Android Studio.
 
 ```sh
-gradle assembleDebug    # app/build/outputs/apk/debug/app-debug.apk
-gradle assembleRelease  # app/build/outputs/apk/release/app-release.apk
+./gradlew assembleDebug    # app/build/outputs/apk/debug/app-debug.apk
+./gradlew assembleRelease  # app/build/outputs/apk/release/app-release.apk
 adb install -r app/build/outputs/apk/debug/app-debug.apk
 ```
+
+A Gradle wrapper (Gradle 8.5) is included; you can also use a compatible
+system Gradle.
 
 Release builds use R8 minification and resource shrinking, but are
 currently signed with the **debug** key (`signingConfig signingConfigs.debug`

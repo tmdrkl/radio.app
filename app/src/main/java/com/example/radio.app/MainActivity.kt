@@ -30,6 +30,7 @@ import android.graphics.drawable.Drawable
 import android.widget.Button
 import android.widget.EditText
 import android.widget.ImageButton
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ArrayAdapter
 import android.widget.Spinner
@@ -91,9 +92,21 @@ class MainActivity : Activity() {
     private lateinit var nowPlaying: TextView
     private lateinit var nowDetail: TextView
     private lateinit var toggleButton: ImageButton
-    private lateinit var favoriteButton: ImageButton
+    private lateinit var favoriteIndicator: TextView
     private lateinit var countrySpinner: Spinner
     private lateinit var sourceLabel: TextView
+    private lateinit var sleepTimerButton: View
+    private lateinit var sleepTimerIcon: ImageView
+    private lateinit var sleepTimerCountdown: TextView
+    private var sleepTimerEndMs: Long = 0L
+    private val sleepTimerTick = object : Runnable {
+        override fun run() {
+            updateSleepTimerLabel()
+            if (sleepTimerEndMs > System.currentTimeMillis()) {
+                keyHandler.postDelayed(this, 1000)
+            }
+        }
+    }
     private var countries: List<Country> = emptyList()
     private var currentCountry: String? = null
     private var selectedCountryCode: String? = null
@@ -143,12 +156,17 @@ class MainActivity : Activity() {
         results = findViewById(R.id.station_results)
         nowPlaying = findViewById(R.id.tv_now_playing)
         nowDetail = findViewById(R.id.tv_now_detail)
-        nowPlaying.isSelected = true
-        nowDetail.isSelected = true
+        showNowPlaying("Choose a station", "Live radio")
         toggleButton = findViewById(R.id.btn_toggle)
-        favoriteButton = findViewById(R.id.btn_favorite)
+        favoriteIndicator = findViewById(R.id.tv_favorite_indicator)
+        sleepTimerButton = findViewById(R.id.btn_sleep_timer)
+        sleepTimerIcon = findViewById(R.id.iv_sleep_timer_icon)
+        sleepTimerCountdown = findViewById(R.id.tv_sleep_timer_countdown)
+        sleepTimerIcon.setImageDrawable(SleepTimerIcon(lime))
+        sleepTimerButton.setOnClickListener { showSleepTimerPicker() }
+        updateSleepTimerLabel()
         setPlaybackIcon(false)
-        updateFavoriteIcon()
+        updateFavoriteIndicator()
         countrySpinner = findViewById(R.id.sp_country)
         sourceLabel = findViewById(R.id.tv_source)
         val sourceButton = findViewById<Button>(R.id.btn_source)
@@ -160,7 +178,6 @@ class MainActivity : Activity() {
             setOutline(searchRow, focused, panel, 10)
         }
         setFocusOutline(sourceButton, Color.rgb(52, 56, 47), 8)
-        setFocusOutline(favoriteButton, Color.rgb(52, 56, 47), 8)
         setFocusOutline(toggleButton, lime, 8)
         setFocusOutline(findViewById(R.id.btn_stop), Color.rgb(52, 56, 47), 8)
         findViewById<ImageButton>(R.id.btn_stop).setImageDrawable(StopIcon(ink))
@@ -197,14 +214,13 @@ class MainActivity : Activity() {
             false
         }
 
-        findViewById<Button>(R.id.btn_play).setOnClickListener { search() }
+        findViewById<Button>(R.id.btn_search).setOnClickListener { search() }
         searchField.setOnEditorActionListener { _, action, event ->
             if (action == EditorInfo.IME_ACTION_SEARCH || event?.keyCode == KeyEvent.KEYCODE_ENTER) {
                 search()
                 true
             } else false
         }
-        favoriteButton.setOnClickListener { toggleFavoriteCurrent() }
         toggleButton.setOnClickListener { togglePlayback() }
         findViewById<ImageButton>(R.id.btn_stop).setOnClickListener { stopPlayback() }
         loadCountries()
@@ -239,7 +255,6 @@ class MainActivity : Activity() {
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
         if (event.action == KeyEvent.ACTION_DOWN) {
-            val bottomFocused = bottomBarHasFocus()
             when (event.keyCode) {
                 KeyEvent.KEYCODE_STAR, KeyEvent.KEYCODE_NUMPAD_MULTIPLY -> { changeVolume(AudioManager.ADJUST_LOWER); return true }
                 KeyEvent.KEYCODE_POUND -> { changeVolume(AudioManager.ADJUST_RAISE); return true }
@@ -248,26 +263,6 @@ class MainActivity : Activity() {
                     return true
                 }
                 KeyEvent.KEYCODE_MENU -> { toggleControls(); return true }
-                KeyEvent.KEYCODE_DPAD_RIGHT -> {
-                    when {
-                        searchFieldIsFocused() -> Unit
-                        bottomFocused -> { stopPlayback(); return true }
-                        else -> { cycleSource(); return true }
-                    }
-                }
-                KeyEvent.KEYCODE_DPAD_LEFT -> {
-                    when {
-                        searchFieldIsFocused() -> Unit
-                        bottomFocused -> { toggleFavoriteCurrent(); return true }
-                        else -> { cycleSource(); return true }
-                    }
-                }
-                KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER -> {
-                    if (bottomFocused) {
-                        togglePlayback()
-                        return true
-                    }
-                }
             }
         }
         if (::searchField.isInitialized && searchField.hasFocus() && event.action == KeyEvent.ACTION_DOWN) {
@@ -321,13 +316,6 @@ class MainActivity : Activity() {
     }
 
     private fun searchFieldIsFocused(): Boolean = ::searchField.isInitialized && searchField.hasFocus()
-
-    private fun bottomBarHasFocus(): Boolean {
-        val stop = findViewById<View?>(R.id.btn_stop)
-        return (::favoriteButton.isInitialized && favoriteButton.hasFocus()) ||
-            (::toggleButton.isInitialized && toggleButton.hasFocus()) ||
-            (stop?.hasFocus() == true)
-    }
 
     private fun applySourceSelection(position: Int) {
         val wasSpecial = showingFavorites || showingRecents
@@ -477,6 +465,80 @@ class MainActivity : Activity() {
             .show()
     }
 
+    private fun showSleepTimerPicker() {
+        val options = arrayOf("Off", "15 minutes", "30 minutes", "45 minutes", "60 minutes")
+        val minutes = intArrayOf(0, 15, 30, 45, 60)
+        val remaining = (sleepTimerEndMs - System.currentTimeMillis()).coerceAtLeast(0L)
+        val checked = when {
+            remaining <= 0L -> 0
+            remaining <= 16 * 60_000L -> 1
+            remaining <= 31 * 60_000L -> 2
+            remaining <= 46 * 60_000L -> 3
+            else -> 4
+        }
+        android.app.AlertDialog.Builder(this)
+            .setTitle("Sleep timer")
+            .setSingleChoiceItems(options, checked) { dialog, which ->
+                setSleepTimerMinutes(minutes[which])
+                dialog.dismiss()
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    private fun setSleepTimerMinutes(minutes: Int) {
+        if (minutes > 0 && currentStation == null && playbackService?.isActive != true) {
+            Toast.makeText(this, "Play a station first", Toast.LENGTH_SHORT).show()
+            return
+        }
+        startService(
+            Intent(this, RadioPlaybackService::class.java)
+                .setAction(RadioPlaybackService.ACTION_SLEEP_TIMER)
+                .putExtra(RadioPlaybackService.EXTRA_SLEEP_MINUTES, minutes)
+        )
+        if (minutes <= 0) {
+            sleepTimerEndMs = 0L
+        } else {
+            sleepTimerEndMs = System.currentTimeMillis() + minutes * 60_000L
+        }
+        updateSleepTimerLabel()
+        val message = if (minutes <= 0) "Sleep timer off" else "Sleep timer: $minutes min"
+        Toast.makeText(this, message, Toast.LENGTH_SHORT).show()
+    }
+
+    private fun updateSleepTimerLabel() {
+        if (!::sleepTimerButton.isInitialized) return
+        val remaining = (sleepTimerEndMs - System.currentTimeMillis()).coerceAtLeast(0L)
+        keyHandler.removeCallbacks(sleepTimerTick)
+        val baseColor = if (remaining > 0L) Color.rgb(46, 52, 38) else Color.rgb(48, 53, 42)
+        setOutline(sleepTimerButton, sleepTimerButton.isFocused, baseColor, 8)
+        sleepTimerButton.onFocusChangeListener = View.OnFocusChangeListener { focusedView, focused ->
+            val currentBase = if ((sleepTimerEndMs - System.currentTimeMillis()).coerceAtLeast(0L) > 0L) {
+                Color.rgb(46, 52, 38)
+            } else {
+                Color.rgb(48, 53, 42)
+            }
+            setOutline(focusedView, focused, currentBase, 8)
+        }
+        if (remaining > 0L) {
+            val totalSeconds = ((remaining + 999) / 1000)
+            val minutes = totalSeconds / 60
+            val seconds = totalSeconds % 60
+            sleepTimerCountdown.text = if (minutes >= 60) {
+                String.format("%d:%02d", minutes / 60, minutes % 60)
+            } else {
+                String.format("%02d:%02d", minutes, seconds)
+            }
+            sleepTimerCountdown.visibility = View.VISIBLE
+            sleepTimerIcon.visibility = View.GONE
+            keyHandler.postDelayed(sleepTimerTick, 1000)
+        } else {
+            sleepTimerEndMs = 0L
+            sleepTimerCountdown.visibility = View.GONE
+            sleepTimerIcon.visibility = View.VISIBLE
+        }
+    }
+
     private fun changeVolume(direction: Int) {
         val audio = getSystemService(Context.AUDIO_SERVICE) as AudioManager
         audio.adjustStreamVolume(AudioManager.STREAM_MUSIC, direction, AudioManager.FLAG_SHOW_UI)
@@ -502,8 +564,8 @@ class MainActivity : Activity() {
                 val json = fetchPath("/json/countries?order=stationcount&reverse=true")
                 val fetched = json?.let { parseCountries(it) }
                 found = when {
-                    !fetched.isNullOrEmpty() -> {
-                        if (json != null) writeCache(KEY_COUNTRIES, json)
+                    json != null && !fetched.isNullOrEmpty() -> {
+                        writeCache(KEY_COUNTRIES, json)
                         fetched
                     }
                     fetched != null -> fetched
@@ -842,6 +904,7 @@ class MainActivity : Activity() {
         isCurrent: () -> Boolean
     ) {
         fun render(stations: List<Station>) {
+            clearStationBounce()
             results.removeAllViews()
             if (stations.isEmpty()) {
                 status.text = emptyText
@@ -858,7 +921,8 @@ class MainActivity : Activity() {
                 return
             }
         }
-        results.removeAllViews()
+        clearStationBounce()
+            results.removeAllViews()
         status.text = loadingText
         worker.execute {
             // Disk cache is read/written on the worker; memory cache covers same-session revisits.
@@ -870,8 +934,8 @@ class MainActivity : Activity() {
                 val json = fetchPath(path)
                 val fetched = json?.let { parseStations(it) }
                 stations = when {
-                    !fetched.isNullOrEmpty() -> {
-                        if (json != null) writeCache(cacheKey, json)
+                    json != null && !fetched.isNullOrEmpty() -> {
+                        writeCache(cacheKey, json)
                         fetched
                     }
                     fetched != null -> fetched
@@ -1001,6 +1065,7 @@ class MainActivity : Activity() {
                     it.location.contains(query, ignoreCase = true) ||
                     it.tags.contains(query, ignoreCase = true)
             }
+            clearStationBounce()
             results.removeAllViews()
             if (matches.isEmpty()) {
                 status.text = "NO FAVORITES MATCH \"${query.uppercase()}\""
@@ -1016,6 +1081,7 @@ class MainActivity : Activity() {
                     it.location.contains(query, ignoreCase = true) ||
                     it.tags.contains(query, ignoreCase = true)
             }
+            clearStationBounce()
             results.removeAllViews()
             if (matches.isEmpty()) {
                 status.text = "NO RECENT STATIONS MATCH \"${query.uppercase()}\""
@@ -1026,7 +1092,8 @@ class MainActivity : Activity() {
             }
             return
         }
-        results.removeAllViews()
+        clearStationBounce()
+            results.removeAllViews()
         val countryCode = selectedCountryCode
         val countryAtSearch = currentCountry
         val countryFilter = countryCode?.let { "&countrycode=$it" }.orEmpty()
@@ -1044,8 +1111,8 @@ class MainActivity : Activity() {
                 val response = fetchPath(searchPath)
                 val fetched = response?.let { parseStations(it) }
                 stations = when {
-                    !fetched.isNullOrEmpty() -> {
-                        if (response != null) writeCache(searchCacheKey, response)
+                    response != null && !fetched.isNullOrEmpty() -> {
+                        writeCache(searchCacheKey, response)
                         fetched
                     }
                     fetched != null -> fetched
@@ -1093,14 +1160,7 @@ class MainActivity : Activity() {
             val row = results.getChildAt(i) as? LinearLayout ?: continue
             val isSelected = row.tag as? String == selectedUrl && selectedUrl != null
             val baseColor = if (isSelected) Color.rgb(46, 52, 38) else panel
-            if (row.isFocused) {
-                setOutline(row, true, baseColor, 14)
-            } else {
-                row.background = rounded(baseColor, 14)
-            }
-            row.onFocusChangeListener = View.OnFocusChangeListener { focusedView, focused ->
-                setOutline(focusedView, focused, baseColor, 14)
-            }
+            applyRowStyle(row, baseColor, 14)
         }
     }
 
@@ -1111,12 +1171,11 @@ class MainActivity : Activity() {
             orientation = LinearLayout.HORIZONTAL
             gravity = android.view.Gravity.CENTER_VERTICAL
             setPadding(dp(15), dp(13), dp(14), dp(13))
-            background = rounded(baseColor, 14)
             isClickable = true
             isFocusable = true
             tag = station.streamUrl
         }
-        setFocusOutline(row, baseColor, 14)
+        applyRowStyle(row, baseColor, 14)
         if (index == 0) {
             row.id = View.generateViewId()
             row.nextFocusUpId = R.id.et_station
@@ -1133,7 +1192,7 @@ class MainActivity : Activity() {
             setTextColor(ink)
             textSize = 15f
             typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
-            maxLines = 1
+            setSingleLine(true)
             ellipsize = android.text.TextUtils.TruncateAt.END
         }
         val subtitle = TextView(this).apply {
@@ -1141,7 +1200,8 @@ class MainActivity : Activity() {
             text = detail.ifBlank { "Live radio" }
             setTextColor(muted)
             textSize = 12f
-            maxLines = 1
+            setSingleLine(true)
+            ellipsize = android.text.TextUtils.TruncateAt.END
         }
         copy.addView(title)
         copy.addView(subtitle, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(3) })
@@ -1162,8 +1222,8 @@ class MainActivity : Activity() {
 
     private fun favoriteUrls(): Set<String> = loadFavorites().map { it.streamUrl }.toSet()
 
-    private fun loadFavorites(): MutableList<Station> {
-        val raw = getSharedPreferences(PREFS_CACHE, Context.MODE_PRIVATE).getString(KEY_FAVORITES, null)
+    private fun loadStoredStations(key: String): MutableList<Station> {
+        val raw = getSharedPreferences(PREFS_CACHE, Context.MODE_PRIVATE).getString(key, null)
             ?: return mutableListOf()
         return try {
             val array = JSONArray(raw)
@@ -1190,7 +1250,7 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun saveFavorites(list: List<Station>) {
+    private fun saveStoredStations(key: String, list: List<Station>) {
         val array = JSONArray()
         list.forEach { station ->
             array.put(JSONObject().apply {
@@ -1202,9 +1262,13 @@ class MainActivity : Activity() {
             })
         }
         getSharedPreferences(PREFS_CACHE, Context.MODE_PRIVATE).edit()
-            .putString(KEY_FAVORITES, array.toString())
+            .putString(key, array.toString())
             .apply()
     }
+
+    private fun loadFavorites(): MutableList<Station> = loadStoredStations(KEY_FAVORITES)
+
+    private fun saveFavorites(list: List<Station>) = saveStoredStations(KEY_FAVORITES, list)
 
     private fun isFavorite(station: Station?): Boolean {
         val current = station ?: return false
@@ -1223,30 +1287,24 @@ class MainActivity : Activity() {
             saveFavorites(favorites)
             Toast.makeText(this, "Saved to favorites", Toast.LENGTH_SHORT).show()
         }
-        updateFavoriteIcon()
+        updateFavoriteIndicator()
         refreshRowSelection()
         if (showingFavorites) showFavorites()
         if (showingRecents) showRecents()
     }
 
-    private fun toggleFavoriteCurrent() {
-        val station = currentStation ?: run {
-            Toast.makeText(this, "Play a station first", Toast.LENGTH_SHORT).show()
-            return
-        }
-        toggleFavoriteStation(station)
-    }
-
-    private fun updateFavoriteIcon() {
-        if (!::favoriteButton.isInitialized) return
+    private fun updateFavoriteIndicator() {
+        if (!::favoriteIndicator.isInitialized) return
         val favorite = isFavorite(currentStation)
-        favoriteButton.setImageDrawable(StarIcon(favorite, if (favorite) lime else muted))
-        favoriteButton.contentDescription = if (favorite) "Remove from favorites" else "Add to favorites"
-        favoriteButton.alpha = if (currentStation == null) 0.45f else 1f
+        favoriteIndicator.text = if (favorite) "★" else "☆"
+        favoriteIndicator.setTextColor(if (favorite) lime else muted)
+        favoriteIndicator.alpha = if (currentStation == null) 0.45f else 1f
+        favoriteIndicator.contentDescription = if (favorite) "Favorited" else "Not favorited"
     }
 
     private fun showFavorites() {
-        results.removeAllViews()
+        clearStationBounce()
+            results.removeAllViews()
         val favorites = loadFavorites()
         if (favorites.isEmpty()) {
             status.text = "NO FAVORITES YET · TAP ★ TO SAVE A STATION"
@@ -1256,49 +1314,9 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun loadRecents(): MutableList<Station> {
-        val raw = getSharedPreferences(PREFS_CACHE, Context.MODE_PRIVATE).getString(KEY_RECENTS, null)
-            ?: return mutableListOf()
-        return try {
-            val array = JSONArray(raw)
-            val list = mutableListOf<Station>()
-            for (i in 0 until array.length()) {
-                val item = array.optJSONObject(i) ?: continue
-                val name = item.optString("name").trim()
-                val stream = item.optString("url").trim()
-                if (name.isNotEmpty() && stream.isNotEmpty()) {
-                    list.add(
-                        Station(
-                            name,
-                            stream,
-                            item.optString("fallback").takeIf { it.isNotBlank() },
-                            item.optString("location"),
-                            item.optString("tags")
-                        )
-                    )
-                }
-            }
-            list
-        } catch (_: Exception) {
-            mutableListOf()
-        }
-    }
+    private fun loadRecents(): MutableList<Station> = loadStoredStations(KEY_RECENTS)
 
-    private fun saveRecents(list: List<Station>) {
-        val array = JSONArray()
-        list.forEach { station ->
-            array.put(JSONObject().apply {
-                put("name", station.name)
-                put("url", station.streamUrl)
-                put("fallback", station.fallbackUrl ?: "")
-                put("location", station.location)
-                put("tags", station.tags)
-            })
-        }
-        getSharedPreferences(PREFS_CACHE, Context.MODE_PRIVATE).edit()
-            .putString(KEY_RECENTS, array.toString())
-            .apply()
-    }
+    private fun saveRecents(list: List<Station>) = saveStoredStations(KEY_RECENTS, list)
 
     private fun addRecent(station: Station) {
         val recents = loadRecents()
@@ -1312,7 +1330,8 @@ class MainActivity : Activity() {
     }
 
     private fun showRecents() {
-        results.removeAllViews()
+        clearStationBounce()
+            results.removeAllViews()
         val recents = loadRecents()
         if (recents.isEmpty()) {
             status.text = "NO RECENT STATIONS YET"
@@ -1326,10 +1345,9 @@ class MainActivity : Activity() {
     private fun playStation(station: Station) {
         currentStation = station
         refreshRowSelection()
-        updateFavoriteIcon()
+        updateFavoriteIndicator()
         addRecent(station)
-        nowPlaying.text = station.name
-        nowDetail.text = station.location.ifBlank { "Connecting to live stream…" }
+        showNowPlaying(station.name, station.location.ifBlank { "Connecting to live stream…" })
         status.text = "CONNECTING TO STATION…"
         setPlaybackIcon(false)
         val intent = Intent(this, RadioPlaybackService::class.java)
@@ -1350,10 +1368,9 @@ class MainActivity : Activity() {
         startService(Intent(this, RadioPlaybackService::class.java).setAction(RadioPlaybackService.ACTION_STOP))
         currentStation = null
         refreshRowSelection()
-        updateFavoriteIcon()
+        updateFavoriteIndicator()
         setPlaybackIcon(false)
-        nowPlaying.text = "Choose a station"
-        nowDetail.text = "Live radio"
+        showNowPlaying("Choose a station", "Live radio")
         status.text = "READY TO TUNE IN"
     }
 
@@ -1369,25 +1386,30 @@ class MainActivity : Activity() {
         val streamUrl = intent.getStringExtra(RadioPlaybackService.EXTRA_URL)?.takeIf { it.isNotBlank() }
         val playbackStatus = intent.getStringExtra("playback_status")?.takeIf { it.isNotBlank() } ?: "READY"
         val nowPlayingMeta = intent.getStringExtra(RadioPlaybackService.EXTRA_METADATA)?.takeIf { it.isNotBlank() }
+        val sleepRemainingMs = intent.getLongExtra(RadioPlaybackService.EXTRA_SLEEP_REMAINING_MS, 0L)
+        syncSleepTimer(sleepRemainingMs)
         if (active) {
             if (streamUrl != null && currentStation?.streamUrl != streamUrl) {
                 currentStation = Station(name, streamUrl, null, location, "")
             }
-            nowPlaying.text = name
-            nowDetail.text = nowPlayingMeta ?: location
+            showNowPlaying(name, nowPlayingMeta ?: location)
             status.text = if (playbackStatus == "ON AIR") "ON AIR · ${name.uppercase()}" else "${playbackStatus.uppercase()} · ${name.uppercase()}"
             setPlaybackIcon(playing)
             refreshRowSelection()
-            updateFavoriteIcon()
+            updateFavoriteIndicator()
         } else {
             currentStation = null
             refreshRowSelection()
-            updateFavoriteIcon()
-            nowPlaying.text = "Choose a station"
-            nowDetail.text = "Live radio"
+            updateFavoriteIndicator()
+            showNowPlaying("Choose a station", "Live radio")
             status.text = "READY TO TUNE IN"
             setPlaybackIcon(false)
         }
+    }
+
+    private fun syncSleepTimer(remainingMs: Long) {
+        sleepTimerEndMs = if (remainingMs > 0L) System.currentTimeMillis() + remainingMs else 0L
+        updateSleepTimerLabel()
     }
 
     private fun setPlaybackIcon(playing: Boolean) {
@@ -1488,6 +1510,63 @@ class MainActivity : Activity() {
         override fun getIntrinsicHeight(): Int = 24
     }
 
+    private class SleepTimerIcon(color: Int) : Drawable() {
+        private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            this.color = color
+            style = Paint.Style.FILL
+        }
+        private val stroke = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            this.color = color
+            style = Paint.Style.STROKE
+            strokeWidth = 1.1f
+            strokeCap = Paint.Cap.ROUND
+            strokeJoin = Paint.Join.ROUND
+        }
+
+        override fun draw(canvas: Canvas) {
+            val b = bounds
+            if (b.width() <= 0 || b.height() <= 0) return
+            canvas.save()
+            canvas.translate(b.left.toFloat(), b.top.toFloat())
+            canvas.scale(b.width() / 24f, b.height() / 24f)
+
+            val moon = Path().apply { addCircle(10f, 12f, 6.8f, Path.Direction.CW) }
+            val cut = Path().apply { addCircle(13.2f, 9.2f, 5.8f, Path.Direction.CW) }
+            val crescent = Path()
+            if (Build.VERSION.SDK_INT >= 19) {
+                crescent.op(moon, cut, Path.Op.DIFFERENCE)
+            } else {
+                crescent.addPath(moon)
+            }
+            canvas.drawPath(crescent, paint)
+
+            fun drawZ(x: Float, y: Float, s: Float) {
+                val z = Path().apply {
+                    moveTo(x, y)
+                    lineTo(x + s, y)
+                    lineTo(x, y + s)
+                    lineTo(x + s, y + s)
+                }
+                canvas.drawPath(z, stroke)
+            }
+            drawZ(15.5f, 3.0f, 3.2f)
+            drawZ(18.6f, 6.4f, 2.4f)
+            drawZ(20.8f, 9.4f, 1.8f)
+            canvas.restore()
+        }
+
+        override fun setAlpha(alpha: Int) { paint.alpha = alpha; stroke.alpha = alpha; invalidateSelf() }
+        override fun setColorFilter(colorFilter: ColorFilter?) {
+            paint.colorFilter = colorFilter
+            stroke.colorFilter = colorFilter
+            invalidateSelf()
+        }
+        @Deprecated("Deprecated in Android graphics API")
+        override fun getOpacity(): Int = PixelFormat.TRANSLUCENT
+        override fun getIntrinsicWidth(): Int = 24
+        override fun getIntrinsicHeight(): Int = 24
+    }
+
     private fun rounded(color: Int, radius: Int) = GradientDrawable().apply {
         setColor(color)
         cornerRadius = dp(radius).toFloat()
@@ -1500,9 +1579,95 @@ class MainActivity : Activity() {
         }
     }
 
+    private fun applyRowStyle(row: LinearLayout, baseColor: Int, radius: Int) {
+        val copy = row.getChildAt(1) as? LinearLayout
+        val title = copy?.getChildAt(0) as? TextView
+        val subtitle = copy?.getChildAt(1) as? TextView
+        fun updateText(focused: Boolean) {
+            title?.let { setBounceScroll(it, focused) }
+            subtitle?.let {
+                it.setTextColor(if (focused) ink else muted)
+                setMarqueeScroll(it, focused)
+            }
+        }
+        setOutline(row, row.isFocused, baseColor, radius)
+        updateText(row.isFocused)
+        row.onFocusChangeListener = View.OnFocusChangeListener { focusedView, focused ->
+            setOutline(focusedView, focused, baseColor, radius)
+            updateText(focused)
+        }
+    }
+
     private fun setOutline(view: View, focused: Boolean, baseColor: Int, radius: Int) {
         view.background = rounded(baseColor, radius).apply {
             if (focused) setStroke(dp(2), if (baseColor == lime) Color.rgb(16, 18, 15) else lime)
+        }
+    }
+
+    private val bounceAnimators = mutableMapOf<TextView, android.animation.ValueAnimator>()
+
+    private fun clearStationBounce() {
+        val iterator = bounceAnimators.entries.iterator()
+        while (iterator.hasNext()) {
+            val (view, animator) = iterator.next()
+            if (view !== nowPlaying && view !== nowDetail) {
+                animator.cancel()
+                iterator.remove()
+            }
+        }
+    }
+
+    private fun showNowPlaying(name: String, detail: String) {
+        nowPlaying.text = name
+        nowDetail.text = detail
+        setBounceScroll(nowPlaying, true)
+        setMarqueeScroll(nowDetail, true)
+    }
+
+    private fun setBounceScroll(textView: TextView, enabled: Boolean) {
+        bounceAnimators.remove(textView)?.cancel()
+        textView.scrollTo(0, 0)
+        textView.isSelected = false
+        if (!enabled) {
+            textView.ellipsize = android.text.TextUtils.TruncateAt.END
+            return
+        }
+        textView.post {
+            val text = textView.text?.toString().orEmpty()
+            if (text.isEmpty()) return@post
+            val available = textView.width - textView.paddingLeft - textView.paddingRight
+            if (available <= 0) return@post
+            val textWidth = textView.paint.measureText(text).toInt()
+            val overflow = textWidth - available
+            if (overflow <= 4) {
+                textView.ellipsize = android.text.TextUtils.TruncateAt.END
+                return@post
+            }
+            textView.ellipsize = null
+            val duration = (overflow * 120L).coerceIn(5000L, 20000L)
+            val animator = android.animation.ValueAnimator.ofInt(0, overflow)
+            animator.duration = duration
+            animator.startDelay = 1200
+            animator.repeatCount = android.animation.ValueAnimator.INFINITE
+            animator.repeatMode = android.animation.ValueAnimator.REVERSE
+            animator.addUpdateListener { textView.scrollX = it.animatedValue as Int }
+            bounceAnimators[textView] = animator
+            animator.start()
+        }
+    }
+
+    private fun setMarqueeScroll(textView: TextView, enabled: Boolean) {
+        bounceAnimators.remove(textView)?.cancel()
+        textView.scrollTo(0, 0)
+        textView.setSingleLine(true)
+        if (enabled) {
+            textView.ellipsize = android.text.TextUtils.TruncateAt.MARQUEE
+            textView.marqueeRepeatLimit = -1
+            textView.isSelected = true
+        } else {
+            textView.ellipsize = android.text.TextUtils.TruncateAt.END
+            textView.marqueeRepeatLimit = 0
+            textView.isSelected = false
         }
     }
 
@@ -1533,6 +1698,9 @@ class MainActivity : Activity() {
 
     override fun onDestroy() {
         keyHandler.removeCallbacks(t9Finalize)
+        keyHandler.removeCallbacks(sleepTimerTick)
+        bounceAnimators.values.forEach { it.cancel() }
+        bounceAnimators.clear()
         worker.shutdownNow()
         super.onDestroy()
     }

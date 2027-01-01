@@ -5,7 +5,7 @@ D-pad or hardware keypad, including legacy Android phones. Browse stations
 by country, search by name, and listen in the background — no account required.
 
 - **Package:** `app.radio.prime`
-- **Version:** 1.0.4 (versionCode 7, see `app/build.gradle`)
+- **Version:** 1.0.5 (versionCode 8, see `app/build.gradle`)
 - **Requires:** Android 4.4 (API 19) or newer · target/compile SDK 35
 
 ## Features
@@ -20,9 +20,9 @@ by country, search by name, and listen in the background — no account required
   favorites are stored on-device and can be added/removed from the now-playing bar.
 - **Recent** stations are remembered automatically so you can quickly replay
   what you listened to last.
-- Quick source switching: D-pad Left/Right (or horizontal swipe on touchscreen)
-  cycles Favorites, Recent, and the current country/all-countries list. The
-  `≡`/Menu control reveals source and search controls when needed.
+- Quick source switching: horizontal swipe on touchscreen cycles Favorites,
+  Recent, and the current country/all-countries list. The app icon / Menu
+  control reveals source and search controls when needed.
 - Search stations by name, scoped to the selected country (unscoped with
   **All countries**). An empty search reloads the popular list (and forces
   a refresh of its cache).
@@ -54,22 +54,20 @@ lime outline). Hardware keypad keys:
 
 | Key | Action |
 | --- | --- |
-| `0` | Focus bottom playback controls (favorite / play / stop) |
+| `0` | Focus the play/pause control |
 | `*` | Volume down |
 | `#` | Volume up |
-| D-pad Left / Right | Cycle Favorites / Recent / current country (when not on bottom playback controls) |
-| D-pad Left (bottom controls) | Add/remove current station to Favorites |
-| D-pad Center / Enter (bottom controls) | Play / pause |
-| D-pad Right (bottom controls) | Stop |
-| Menu / `≡` button | Show/hide source and search controls |
+| Menu / app icon | Show/hide source and search controls |
 | Source button | Open source/country selector |
 | Enter / D-pad Center (in search) | Run the search |
 
 Note `0`, `*`, and `#` keep their playback/volume meaning even while the
-search field is focused. On touch screens, tap a station to play it and use
-the star, play/pause, and stop buttons in the bottom bar; long-press a station
-(or long-press D-pad Center on it) to add/remove it from Favorites. The playback
-notification offers the same Play/Pause and Stop actions.
+search field is focused. Use D-pad navigation to move between controls (sleep
+timer, play/pause, stop). On touch screens, tap a station to play it, tap the
+app icon for menu/search/source controls, and tap the sleep timer icon to set an
+auto-stop timer. Long-press a station (or long-press D-pad Center on it) to
+add/remove it from Favorites. The playback notification offers Play/Pause and
+Stop actions.
 
 ## Build
 
@@ -118,9 +116,10 @@ app/src/main/res/
 ## Releases
 
 See [GitHub Releases](https://github.com/tmdrkl/radio.app/releases). Release
-APKs are the R8-optimized, debug-signed builds described above (~672 KB),
+APKs are the R8-optimized, debug-signed builds described above,
 for Android 4.4 (API 19) and newer.
 
+- **v1.0.5** — Adds a sleep timer, moves menu control to the app icon, simplifies D-pad/focus navigation for playback controls, shows a favorite indicator, improves now-playing/station text scrolling, and adds a playback connect-timeout fallback.
 - **v1.0.4** — Adds Favorites and Recent stations, quick source cycling (D-pad/swipe), on-device country sorting by IP/nearest country, now-playing marquee, and compact hidden search/source controls.
 - **v1.03** — Fixes D-pad focus highlighting, corrects play/pause notification icon, adds audio-focus handling, and hardens playback/error state handling.
 - **v1.01** — Adds IP-based default country, on-device playlist caching, and small-screen bottom-bar fixes.

@@ -12,19 +12,9 @@ import android.content.IntentFilter
 import android.media.AudioManager
 import android.os.Binder
 import android.os.Build
+import android.os.Handler
 import android.os.IBinder
-import com.google.android.exoplayer2.upstream.DefaultHttpDataSource
-import java.security.KeyStore
-import java.security.cert.CertificateFactory
-import java.security.cert.CertPathValidatorException
-import javax.net.ssl.SSLContext
-import javax.net.ssl.HttpsURLConnection
-import javax.net.ssl.SSLException
-import javax.net.ssl.SSLHandshakeException
-import javax.net.ssl.SSLSocket
-import javax.net.ssl.SSLSocketFactory
-import javax.net.ssl.TrustManagerFactory
-import javax.net.ssl.X509TrustManager
+import android.os.Looper
 import com.google.android.exoplayer2.C
 import com.google.android.exoplayer2.ExoPlayer
 import com.google.android.exoplayer2.MediaItem
@@ -32,6 +22,19 @@ import com.google.android.exoplayer2.PlaybackException
 import com.google.android.exoplayer2.Player
 import com.google.android.exoplayer2.metadata.Metadata
 import com.google.android.exoplayer2.metadata.icy.IcyInfo
+import com.google.android.exoplayer2.source.DefaultMediaSourceFactory
+import com.google.android.exoplayer2.upstream.DefaultHttpDataSource
+import java.security.KeyStore
+import java.security.cert.CertificateFactory
+import java.security.cert.CertPathValidatorException
+import javax.net.ssl.HttpsURLConnection
+import javax.net.ssl.SSLContext
+import javax.net.ssl.SSLException
+import javax.net.ssl.SSLHandshakeException
+import javax.net.ssl.SSLSocket
+import javax.net.ssl.SSLSocketFactory
+import javax.net.ssl.TrustManagerFactory
+import javax.net.ssl.X509TrustManager
 
 class RadioPlaybackService : Service() {
     companion object {
@@ -40,11 +43,14 @@ class RadioPlaybackService : Service() {
         const val ACTION_STOP = "app.radio.prime.action.STOP"
         const val ACTION_QUERY = "app.radio.prime.action.QUERY"
         const val ACTION_STATE = "app.radio.prime.action.STATE"
+        const val ACTION_SLEEP_TIMER = "app.radio.prime.action.SLEEP_TIMER"
         const val EXTRA_NAME = "station_name"
         const val EXTRA_URL = "station_url"
         const val EXTRA_FALLBACK = "station_fallback"
         const val EXTRA_LOCATION = "station_location"
         const val EXTRA_METADATA = "now_playing_meta"
+        const val EXTRA_SLEEP_MINUTES = "sleep_minutes"
+        const val EXTRA_SLEEP_REMAINING_MS = "sleep_remaining_ms"
         private const val CHANNEL_ID = "radio_playback"
         private const val NOTIFICATION_ID = 41
     }
@@ -54,6 +60,10 @@ class RadioPlaybackService : Service() {
     }
 
     private val binder = LocalBinder()
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private var connectWatchdog: Runnable? = null
+    private var sleepTimerRunnable: Runnable? = null
+    private var sleepTimerEndMs: Long = 0L
     private var player: ExoPlayer? = null
     private var fallbackUrl: String? = null
     private var currentUrl: String = ""
@@ -136,6 +146,11 @@ class RadioPlaybackService : Service() {
             }
             ACTION_TOGGLE -> togglePlayback()
             ACTION_STOP -> stopPlayback()
+            ACTION_SLEEP_TIMER -> {
+                val minutes = intent.getIntExtra(EXTRA_SLEEP_MINUTES, 0)
+                if (minutes <= 0) clearSleepTimer() else scheduleSleepTimer(minutes)
+                publishState()
+            }
             ACTION_QUERY -> broadcastState()
         }
         return START_NOT_STICKY
@@ -162,7 +177,7 @@ class RadioPlaybackService : Service() {
         try {
             val httpFactory = createHttpDataSourceFactory()
             val next = ExoPlayer.Builder(this)
-                .setMediaSourceFactory(com.google.android.exoplayer2.source.DefaultMediaSourceFactory(httpFactory))
+                .setMediaSourceFactory(DefaultMediaSourceFactory(httpFactory))
                 .build()
             player = next
             next.setWakeMode(C.WAKE_MODE_LOCAL)
@@ -172,6 +187,7 @@ class RadioPlaybackService : Service() {
                     if (state == Player.STATE_READY) {
                         prepared = true
                         if (next.isPlaying) {
+                            clearConnectWatchdog()
                             isPlaying = true
                             playbackStatus = "ON AIR"
                             publishState()
@@ -183,8 +199,12 @@ class RadioPlaybackService : Service() {
                 override fun onIsPlayingChanged(playing: Boolean) {
                     if (player !== next) return
                     isPlaying = playing
-                    if (playing) playbackStatus = "ON AIR"
-                    else if (prepared && playbackStatus == "ON AIR") playbackStatus = "Paused"
+                    if (playing) {
+                        clearConnectWatchdog()
+                        playbackStatus = "ON AIR"
+                    } else if (prepared && playbackStatus == "ON AIR") {
+                        playbackStatus = "Paused"
+                    }
                     publishState()
                 }
 
@@ -210,6 +230,7 @@ class RadioPlaybackService : Service() {
             next.setMediaItem(MediaItem.fromUri(url))
             next.prepare()
             next.playWhenReady = true
+            scheduleConnectWatchdog(next, url, alternates)
         } catch (_: Exception) {
             handleStreamFailure(url, alternates, 0, 0)
         }
@@ -353,6 +374,7 @@ class RadioPlaybackService : Service() {
         try {
             if (isPlaying) {
                 pausedByFocusLoss = false
+                clearConnectWatchdog()
                 current.pause()
                 playbackStatus = "Paused"
             } else {
@@ -363,6 +385,7 @@ class RadioPlaybackService : Service() {
                 }
                 current.play()
                 playbackStatus = "Connecting…"
+                scheduleConnectWatchdog(current, currentUrl, listOfNotNull(fallbackUrl?.takeIf { it.isNotBlank() && it != currentUrl }))
             }
             publishState()
         } catch (_: Exception) {
@@ -375,6 +398,7 @@ class RadioPlaybackService : Service() {
     private fun stopPlayback() {
         releasePlayer()
         abandonAudioFocus()
+        clearSleepTimer()
         isActive = false
         isPlaying = false
         pausedByFocusLoss = false
@@ -394,7 +418,44 @@ class RadioPlaybackService : Service() {
         stopSelf()
     }
 
+    private fun clearConnectWatchdog() {
+        connectWatchdog?.let { mainHandler.removeCallbacks(it) }
+        connectWatchdog = null
+    }
+
+    private fun sleepRemainingMs(): Long = (sleepTimerEndMs - System.currentTimeMillis()).coerceAtLeast(0L)
+
+    private fun clearSleepTimer() {
+        sleepTimerRunnable?.let { mainHandler.removeCallbacks(it) }
+        sleepTimerRunnable = null
+        sleepTimerEndMs = 0L
+    }
+
+    private fun scheduleSleepTimer(minutes: Int) {
+        clearSleepTimer()
+        sleepTimerEndMs = System.currentTimeMillis() + minutes * 60_000L
+        val runnable = Runnable {
+            sleepTimerRunnable = null
+            sleepTimerEndMs = 0L
+            if (isActive) stopPlayback() else publishState()
+        }
+        sleepTimerRunnable = runnable
+        mainHandler.postDelayed(runnable, minutes * 60_000L)
+    }
+
+    private fun scheduleConnectWatchdog(expectedPlayer: ExoPlayer, url: String, alternates: List<String>) {
+        clearConnectWatchdog()
+        val watchdog = Runnable {
+            if (player === expectedPlayer && !isPlaying && isActive) {
+                handleStreamFailure(url, alternates, 0, 0)
+            }
+        }
+        connectWatchdog = watchdog
+        mainHandler.postDelayed(watchdog, 12000)
+    }
+
     private fun releasePlayer() {
+        clearConnectWatchdog()
         player?.let { current ->
             try { current.release() } catch (_: Exception) { }
         }
@@ -432,7 +493,21 @@ class RadioPlaybackService : Service() {
             putExtra("is_playing", isPlaying)
             putExtra("is_active", isActive)
             putExtra("playback_status", playbackStatus)
+            putExtra(EXTRA_SLEEP_REMAINING_MS, sleepRemainingMs())
         })
+    }
+
+    private fun formatSleepRemaining(ms: Long): String {
+        val totalSeconds = ((ms + 999) / 1000).coerceAtLeast(0)
+        val minutes = totalSeconds / 60
+        val seconds = totalSeconds % 60
+        return if (minutes >= 60) {
+            val hours = minutes / 60
+            val mins = minutes % 60
+            String.format("%d:%02d:%02d", hours, mins, seconds)
+        } else {
+            String.format("%d:%02d", minutes, seconds)
+        }
     }
 
     private fun buildNotification(): Notification {
@@ -452,7 +527,12 @@ class RadioPlaybackService : Service() {
             Notification.Builder(this)
         }
         val meta = nowPlayingMeta.takeIf { it.isNotBlank() }
-        val contentText = meta ?: playbackStatus
+        val sleepLabel = sleepRemainingMs().takeIf { it > 0L }?.let { "Sleep ${formatSleepRemaining(it)}" }
+        val contentText = when {
+            meta != null -> meta
+            sleepLabel != null -> "$playbackStatus · $sleepLabel"
+            else -> playbackStatus
+        }
         val toggleIcon = if (isPlaying) android.R.drawable.ic_media_pause else android.R.drawable.ic_media_play
         val notificationBuilder = builder
             .setSmallIcon(android.R.drawable.ic_media_play)
@@ -464,7 +544,7 @@ class RadioPlaybackService : Service() {
             .addAction(toggleIcon, if (isPlaying) "Pause" else "Play", toggleIntent)
             .addAction(android.R.drawable.ic_menu_close_clear_cancel, "Stop", stopIntent)
         if (meta != null) {
-            notificationBuilder.setSubText(playbackStatus)
+            notificationBuilder.setSubText(listOfNotNull(playbackStatus, sleepLabel).joinToString(" · "))
         }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
             notificationBuilder
@@ -490,6 +570,7 @@ class RadioPlaybackService : Service() {
             try { unregisterReceiver(noisyReceiver) } catch (_: IllegalArgumentException) { }
             noisyReceiverRegistered = false
         }
+        clearSleepTimer()
         releasePlayer()
         abandonAudioFocus()
         isActive = false
